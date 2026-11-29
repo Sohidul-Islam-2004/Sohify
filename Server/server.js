@@ -8,7 +8,7 @@ const multer = require("multer");
 const dns = require("dns");
 try {
     dns.setServers(["2001:4860:4860::8888", "2001:4860:4860::8844", "8.8.8.8", "1.1.1.1"]);
-} catch {}
+} catch { }
 const { createClient } = require("@supabase/supabase-js");
 require("dotenv").config({ path: __dirname + "/.env" });
 
@@ -1046,11 +1046,11 @@ app.get("/api/admin/songs", async (req, res) => {
                 createdAt: s.createdAt,
                 uploadedBy: s.uploadedBy
                     ? {
-                          id: String(s.uploadedBy._id),
-                          name: s.uploadedBy.name,
-                          email: s.uploadedBy.email,
-                          isAdmin: Boolean(s.uploadedBy.isAdmin)
-                      }
+                        id: String(s.uploadedBy._id),
+                        name: s.uploadedBy.name,
+                        email: s.uploadedBy.email,
+                        isAdmin: Boolean(s.uploadedBy.isAdmin)
+                    }
                     : null
             }))
         });
