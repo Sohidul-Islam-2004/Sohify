@@ -1,38 +1,105 @@
 const nodemailer = require("nodemailer");
 
+const DEFAULT_CONNECTION_TIMEOUT = 10000; // 10 seconds
+const DEFAULT_GREETING_TIMEOUT = 10000;   // 10 seconds
+const DEFAULT_SOCKET_TIMEOUT = 15000;     // 15 seconds
+
+/**
+ * Helper to build a Nodemailer transporter with IPv4 forced and explicit timeouts.
+ */
+function buildTransport({ host, port, secure, user, pass }) {
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    family: 4, // Force IPv4 to avoid IPv6 connection hangs on cloud hosts
+    connectionTimeout: DEFAULT_CONNECTION_TIMEOUT,
+    greetingTimeout: DEFAULT_GREETING_TIMEOUT,
+    socketTimeout: DEFAULT_SOCKET_TIMEOUT,
+    auth: {
+      user,
+      pass
+    },
+    tls: {
+      rejectUnauthorized: true
+    }
+  });
+}
+
+/**
+ * Sends mail using the primary config, automatically falling back from port 465 (SSL)
+ * to port 587 (STARTTLS) if port 465 is blocked or times out.
+ */
+async function sendMailWithPortFallback(config, mailOptions, label = "Google SMTP") {
+  const primaryTransporter = buildTransport(config);
+
+  try {
+    return await primaryTransporter.sendMail(mailOptions);
+  } catch (primaryErr) {
+    // Only attempt fallback if primary was using port 465
+    if (config.port !== 465) {
+      throw primaryErr;
+    }
+
+    console.warn(
+      `⚠️  [${label}] Port 465 failed (${primaryErr.message}). Retrying via port 587 (STARTTLS)...`
+    );
+
+    const fallbackTransporter = buildTransport({
+      ...config,
+      port: 587,
+      secure: false // STARTTLS upgrades connection after initial handshake
+    });
+
+    try {
+      const info = await fallbackTransporter.sendMail(mailOptions);
+      console.log(`✅ [${label}] Fallback on port 587 succeeded.`);
+      return info;
+    } catch (fallbackErr) {
+      throw new Error(
+        `Port 465 failed (${primaryErr.message}); Port 587 fallback also failed (${fallbackErr.message})`
+      );
+    }
+  }
+}
+
+/**
+ * Resolves primary SMTP configuration for Verification emails.
+ */
+function getPrimaryMailConfig() {
+  const user = process.env.EMAIL_USER || process.env.GMAIL_USER || process.env.SMTP_USER;
+  const pass = process.env.EMAIL_PASS || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
+
+  if (!user || !pass) {
+    return null;
+  }
+
+  const cleanUser = user.trim();
+  // Google App Passwords often contain spaces like "abcd efgh ijkl mnop". Remove all whitespace.
+  const cleanPass = pass.trim().replace(/\s+/g, "");
+
+  const host = (process.env.SMTP_HOST || "smtp.gmail.com").trim();
+  const port = parseInt(process.env.SMTP_PORT || "465", 10);
+  const secure = process.env.SMTP_SECURE === "true" || port === 465;
+
+  return {
+    user: cleanUser,
+    pass: cleanPass,
+    host,
+    port,
+    secure
+  };
+}
+
 /**
  * Creates and configures the Nodemailer transport for Google SMTP.
  * Supports standard Gmail SMTP (smtp.gmail.com) with SSL (port 465) or TLS (port 587).
  * Uses Google App Passwords for secure, password-less account authentication.
  */
 function createTransporter() {
-    const user = process.env.EMAIL_USER || process.env.GMAIL_USER || process.env.SMTP_USER;
-    const pass = process.env.EMAIL_PASS || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS;
-
-    if (!user || !pass) {
-        return null;
-    }
-
-    const cleanUser = user.trim();
-    // Google App Passwords often contain spaces like "abcd efgh ijkl mnop". Remove all whitespace.
-    const cleanPass = pass.trim().replace(/\s+/g, "");
-
-    const host = process.env.SMTP_HOST || "smtp.gmail.com";
-    const port = parseInt(process.env.SMTP_PORT || "465", 10);
-    const secure = process.env.SMTP_SECURE === "true" || port === 465;
-
-    return nodemailer.createTransport({
-        host,
-        port,
-        secure,
-        auth: {
-            user: cleanUser,
-            pass: cleanPass
-        },
-        tls: {
-            rejectUnauthorized: true
-        }
-    });
+  const cfg = getPrimaryMailConfig();
+  if (!cfg) return null;
+  return buildTransport(cfg);
 }
 
 /**
@@ -41,93 +108,83 @@ function createTransporter() {
  * falls back cleanly to primary EMAIL_USER / EMAIL_PASS so reset works immediately.
  */
 function getResetMailConfig() {
-    const dedicatedUser = (
-        process.env.RESET_EMAIL_USER ||
-        process.env.RESET_GMAIL_USER ||
-        process.env.RESET_SMTP_USER ||
-        ""
-    ).trim();
-    const dedicatedPass = (
-        process.env.RESET_EMAIL_PASS ||
-        process.env.RESET_GMAIL_APP_PASSWORD ||
-        process.env.RESET_SMTP_PASS ||
-        ""
-    )
-        .trim()
-        .replace(/\s+/g, "");
+  const dedicatedUser = (
+    process.env.RESET_EMAIL_USER ||
+    process.env.RESET_GMAIL_USER ||
+    process.env.RESET_SMTP_USER ||
+    ""
+  ).trim();
+  const dedicatedPass = (
+    process.env.RESET_EMAIL_PASS ||
+    process.env.RESET_GMAIL_APP_PASSWORD ||
+    process.env.RESET_SMTP_PASS ||
+    ""
+  )
+    .trim()
+    .replace(/\s+/g, "");
 
-    if (dedicatedUser && dedicatedPass) {
-        const host = (process.env.RESET_SMTP_HOST || process.env.SMTP_HOST || "smtp.gmail.com").trim();
-        const port = parseInt(process.env.RESET_SMTP_PORT || process.env.SMTP_PORT || "465", 10);
-        const secure =
-            (process.env.RESET_SMTP_SECURE || process.env.SMTP_SECURE) === "true" || port === 465;
-        return {
-            user: dedicatedUser,
-            pass: dedicatedPass,
-            host,
-            port,
-            secure,
-            senderMode: "dedicated"
-        };
+  if (dedicatedUser && dedicatedPass) {
+    const host = (process.env.RESET_SMTP_HOST || process.env.SMTP_HOST || "smtp.gmail.com").trim();
+    const port = parseInt(process.env.RESET_SMTP_PORT || process.env.SMTP_PORT || "465", 10);
+    const secure =
+      (process.env.RESET_SMTP_SECURE || process.env.SMTP_SECURE) === "true" || port === 465;
+    return {
+      user: dedicatedUser,
+      pass: dedicatedPass,
+      host,
+      port,
+      secure,
+      senderMode: "dedicated"
+    };
+  }
+
+  const fallbackUser = (
+    process.env.EMAIL_USER ||
+    process.env.GMAIL_USER ||
+    process.env.SMTP_USER ||
+    ""
+  ).trim();
+  const fallbackPass = (
+    process.env.EMAIL_PASS ||
+    process.env.GMAIL_APP_PASSWORD ||
+    process.env.SMTP_PASS ||
+    ""
+  )
+    .trim()
+    .replace(/\s+/g, "");
+
+  if (fallbackUser && fallbackPass) {
+    if (dedicatedUser && !dedicatedPass) {
+      console.warn(
+        "⚠️  [Reset SMTP] RESET_EMAIL_USER is set without RESET_EMAIL_PASS — falling back to primary EMAIL_USER."
+      );
     }
+    const host = (process.env.SMTP_HOST || "smtp.gmail.com").trim();
+    const port = parseInt(process.env.SMTP_PORT || "465", 10);
+    const secure = process.env.SMTP_SECURE === "true" || port === 465;
+    return {
+      user: fallbackUser,
+      pass: fallbackPass,
+      host,
+      port,
+      secure,
+      senderMode: "fallback"
+    };
+  }
 
-    const fallbackUser = (
-        process.env.EMAIL_USER ||
-        process.env.GMAIL_USER ||
-        process.env.SMTP_USER ||
-        ""
-    ).trim();
-    const fallbackPass = (
-        process.env.EMAIL_PASS ||
-        process.env.GMAIL_APP_PASSWORD ||
-        process.env.SMTP_PASS ||
-        ""
-    )
-        .trim()
-        .replace(/\s+/g, "");
-
-    if (fallbackUser && fallbackPass) {
-        if (dedicatedUser && !dedicatedPass) {
-            console.warn(
-                "⚠️  [Reset SMTP] RESET_EMAIL_USER is set without RESET_EMAIL_PASS — falling back to primary EMAIL_USER."
-            );
-        }
-        const host = (process.env.SMTP_HOST || "smtp.gmail.com").trim();
-        const port = parseInt(process.env.SMTP_PORT || "465", 10);
-        const secure = process.env.SMTP_SECURE === "true" || port === 465;
-        return {
-            user: fallbackUser,
-            pass: fallbackPass,
-            host,
-            port,
-            secure,
-            senderMode: "fallback"
-        };
-    }
-
-    return null;
+  return null;
 }
 
 function createResetTransporter() {
-    const cfg = getResetMailConfig();
-    if (!cfg) return null;
+  const cfg = getResetMailConfig();
+  if (!cfg) return null;
 
-    return {
-        transporter: nodemailer.createTransport({
-            host: cfg.host,
-            port: cfg.port,
-            secure: cfg.secure,
-            auth: {
-                user: cfg.user,
-                pass: cfg.pass
-            },
-            tls: {
-                rejectUnauthorized: true
-            }
-        }),
-        user: cfg.user,
-        senderMode: cfg.senderMode
-    };
+  return {
+    transporter: buildTransport(cfg),
+    user: cfg.user,
+    senderMode: cfg.senderMode,
+    config: cfg
+  };
 }
 
 /**
@@ -135,8 +192,8 @@ function createResetTransporter() {
  * matching the Sound Pulse cyberpunk neon cyan & magenta music design.
  */
 function generateEmailHtml(fullName, code) {
-    const safeName = (fullName || "Music Lover").replace(/[<>&"]/g, "");
-    return `
+  const safeName = (fullName || "Music Lover").replace(/[<>&"]/g, "");
+  return `
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -281,82 +338,80 @@ function generateEmailHtml(fullName, code) {
         <div class="callout">
           <strong>Security Note:</strong> Never share this code with anyone. Sound Pulse support will never ask you for your confirmation code.
         </div>
-
-        <p class="text" style="margin-bottom: 0;">
-          If you did not request this email or never created an account on Sound Pulse, no action is needed — you can safely ignore this message.
-        </p>
       </div>
       <div class="footer">
-        <p>&copy; ${new Date().getFullYear()} Sound Pulse Music. All rights reserved.</p>
-        <p>Stream endless music, cyber soundscapes & curated neon mixes.</p>
+        <p>If you did not request this email or never created an account on Sound Pulse, no action is needed — you can safely ignore this message.</p>
+        <p>© ${new Date().getFullYear()} Sound Pulse Music. All rights reserved.</p>
+        <p>Stream endless music, cyber soundscapes &amp; curated neon mixes.</p>
       </div>
     </div>
   </div>
 </body>
 </html>
-    `.trim();
+`.trim();
 }
 
 /**
  * Sends a 6-digit verification code to the user's email address.
  * If Google SMTP credentials are missing in Server/.env, logs the code clearly
  * to the terminal console so testing and local development work out-of-the-box.
- *
  * @param {string} email - Recipient email
  * @param {string} fullName - Recipient full name
  * @param {string} code - 6-digit numeric OTP
  * @returns {Promise<{ delivered: boolean, simulated?: boolean, messageId?: string }>}
  */
 async function sendVerificationEmail(email, fullName, code) {
-    const transporter = createTransporter();
-    const sender = process.env.EMAIL_USER || process.env.GMAIL_USER || "no-reply@soundpulse.app";
+  const config = getPrimaryMailConfig();
+  const sender = process.env.EMAIL_USER || process.env.GMAIL_USER || "no-reply@soundpulse.app";
 
-    if (!transporter) {
-        console.log("\n=======================================================");
-        console.log("⚠️  [GOOGLE SMTP NOTICE] EMAIL_USER / EMAIL_PASS not yet set in Server/.env");
-        console.log(`➡️  [DEV OTP CODE] Code for ${email} (${fullName}): >> ${code} <<`);
-        console.log("💡 To receive real emails via Google SMTP:");
-        console.log("   1. Open Server/.env");
-        console.log("   2. Set EMAIL_USER=yourgmail@gmail.com");
-        console.log("   3. Set EMAIL_PASS=your-16-char-google-app-password");
-        console.log("=======================================================\n");
+  if (!config) {
+    console.log("\n=======================================================");
+    console.log("⚠️  [GOOGLE SMTP NOTICE] EMAIL_USER / EMAIL_PASS not yet set in Server/.env");
+    console.log(`➡️  [DEV OTP CODE] Code for ${email} (${fullName}): >> ${code} <<`);
+    console.log("💡 To receive real emails via Google SMTP:");
+    console.log("   1. Open Server/.env");
+    console.log("   2. Set EMAIL_USER=yourgmail@gmail.com");
+    console.log("   3. Set EMAIL_PASS=your-16-char-google-app-password");
+    console.log("=======================================================\n");
 
-        return {
-            delivered: false,
-            simulated: true,
-            message: "Google SMTP credentials not configured. Verification code logged to terminal console."
-        };
-    }
-
-    const mailOptions = {
-        from: `"Sound Pulse" <${process.env.EMAIL_USER || sender}>`,
-        to: email,
-        subject: `${code} is your Sound Pulse confirmation code`,
-        text: `Hey ${fullName || "Listener"},\n\nYour Sound Pulse confirmation code is: ${code}\n\nThis code is valid for 15 minutes. Enter it on the sign-up page to verify your email and activate your account.\n\nIf you did not create a Sound Pulse account, please ignore this email.\n\n— The Sound Pulse Team`,
-        html: generateEmailHtml(fullName, code)
+    return {
+      delivered: false,
+      simulated: true,
+      message: "Google SMTP credentials not configured. Verification code logged to terminal console."
     };
+  }
 
-    try {
-        const info = await transporter.sendMail(mailOptions);
-        console.log(`✅ [Google SMTP] Verification code sent to ${email} (Message ID: ${info.messageId})`);
-        return {
-            delivered: true,
-            messageId: info.messageId
-        };
-    } catch (err) {
-        console.error(`❌ [Google SMTP Error] Failed to send email to ${email}:`, err.message);
-        console.warn(`➡️  [FALLBACK DEV CODE] Code for ${email}: >> ${code} <<\n`);
-        throw new Error(`Google SMTP error: ${err.message}. Please check your EMAIL_USER and EMAIL_PASS (App Password) in Server/.env.`);
-    }
+  const mailOptions = {
+    from: `"Sound Pulse" <${config.user || sender}>`,
+    to: email,
+    subject: `${code} is your Sound Pulse confirmation code`,
+    text: `Hey ${fullName || "Listener"},\n\nYour Sound Pulse confirmation code is: ${code}\n\nThis code is valid for 15 minutes. Enter it on the sign-up page to verify your email and activate your account.\n\nIf you did not create a Sound Pulse account, please ignore this email.\n\n— The Sound Pulse Team`,
+    html: generateEmailHtml(fullName, code)
+  };
+
+  try {
+    const info = await sendMailWithPortFallback(config, mailOptions, "Google SMTP");
+    console.log(`✅ [Google SMTP] Verification code sent to ${email} (Message ID: ${info.messageId})`);
+    return {
+      delivered: true,
+      messageId: info.messageId
+    };
+  } catch (err) {
+    console.error(`❌ [Google SMTP Error] Failed to send email to ${email}:`, err.message);
+    console.warn(`➡️  [FALLBACK DEV CODE] Code for ${email}: >> ${code} <<\n`);
+    throw new Error(
+      `Google SMTP error: ${err.message}. Please check your EMAIL_USER and EMAIL_PASS (App Password) in Server/.env.`
+    );
+  }
 }
 
 /**
  * Generates a Cosmic Obsidian + Violet/Cyan HTML email template for Password Reset OTP codes.
  */
 function generateResetEmailHtml(fullName, code) {
-    const safeName = (fullName || "Listener").replace(/[<>&"]/g, "");
-    const safeCode = String(code || "").replace(/[<>&"]/g, "");
-    return `
+  const safeName = (fullName || "Listener").replace(/[<>&"]/g, "");
+  const safeCode = String(code || "").replace(/[<>&"]/g, "");
+  return `
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -495,91 +550,88 @@ function generateResetEmailHtml(fullName, code) {
         <div class="code-box">
           <div class="code-label">Password Reset Code</div>
           <div class="code-digits">${safeCode}</div>
-          <div class="code-expiry">Valid for 15 minutes · Single use</div>
+          <div class="code-expiry">⏱️ Valid for 15 minutes · Single use</div>
         </div>
 
         <div class="callout">
           <strong>Didn't request this?</strong> Someone may have entered your email by mistake. Your password has not been changed — you can safely ignore this email.
         </div>
 
-        <p class="text" style="margin-bottom: 0;">
-          Never share this reset code with anyone.
-        </p>
+        <p class="text">Never share this reset code with anyone.</p>
       </div>
       <div class="footer">
-        <p>&copy; ${new Date().getFullYear()} Sound Pulse Music. All rights reserved.</p>
+        <p>© ${new Date().getFullYear()} Sound Pulse Music. All rights reserved.</p>
         <p>Neon Hi-Fi Audio Streaming</p>
       </div>
     </div>
   </div>
 </body>
 </html>
-    `.trim();
+`.trim();
 }
 
 /**
  * Sends a 6-digit password reset OTP email using dedicated RESET_EMAIL_USER/RESET_EMAIL_PASS
  * when configured, falling back to primary EMAIL_USER/EMAIL_PASS or terminal console log.
- *
  * @param {string} email - Recipient email
  * @param {string} fullName - Account display name
  * @param {string} code - 6-digit numeric OTP
  * @returns {Promise<{ delivered: boolean, simulated?: boolean, senderMode: string, messageId?: string }>}
  */
 async function sendPasswordResetEmail(email, fullName, code) {
-    const resetConfig = createResetTransporter();
+  const config = getResetMailConfig();
 
-    if (!resetConfig) {
-        console.log("\n=======================================================");
-        console.log("⚠️  [RESET SMTP NOTICE] RESET_EMAIL_USER / EMAIL_USER not configured in Server/.env");
-        console.log(`➡️  [DEV RESET CODE] Password reset code for ${email} (${fullName}): >> ${code} <<`);
-        console.log("💡 To send password reset codes from a second Gmail:");
-        console.log("   1. Open Server/.env");
-        console.log("   2. Set RESET_EMAIL_USER=your-reset-sender@gmail.com");
-        console.log("   3. Set RESET_EMAIL_PASS=your-16-char-google-app-password");
-        console.log("=======================================================\n");
+  if (!config) {
+    console.log("\n=======================================================");
+    console.log("⚠️  [RESET SMTP NOTICE] RESET_EMAIL_USER / EMAIL_USER not configured in Server/.env");
+    console.log(`➡️  [DEV RESET CODE] Password reset code for ${email} (${fullName}): >> ${code} <<`);
+    console.log("💡 To send password reset codes from a second Gmail:");
+    console.log("   1. Open Server/.env");
+    console.log("   2. Set RESET_EMAIL_USER=your-reset-sender@gmail.com");
+    console.log("   3. Set RESET_EMAIL_PASS=your-16-char-google-app-password");
+    console.log("=======================================================\n");
 
-        return {
-            delivered: false,
-            simulated: true,
-            senderMode: "simulated",
-            message: "SMTP credentials not configured. Password reset code logged to terminal console."
-        };
-    }
-
-    const { transporter, user, senderMode } = resetConfig;
-
-    const mailOptions = {
-        from: `"Sound Pulse Security" <${user}>`,
-        to: email,
-        subject: `${code} is your Sound Pulse password reset code`,
-        text: `Hello ${fullName || "Listener"},\n\nWe received a request to reset your Sound Pulse password.\nYour 6-digit password reset code is: ${code}\n\nThis code expires in 15 minutes.\nIf you did not request a password reset, you can safely ignore this email.\n\n— Sound Pulse Security`,
-        html: generateResetEmailHtml(fullName, code)
+    return {
+      delivered: false,
+      simulated: true,
+      senderMode: "simulated",
+      message: "SMTP credentials not configured. Password reset code logged to terminal console."
     };
+  }
 
-    try {
-        const info = await transporter.sendMail(mailOptions);
-        console.log(
-            `✅ [Reset SMTP:${senderMode}] Password reset code sent to ${email} from ${user} (Message ID: ${info.messageId})`
-        );
-        return {
-            delivered: true,
-            senderMode,
-            messageId: info.messageId
-        };
-    } catch (err) {
-        console.error(`❌ [Reset SMTP:${senderMode} Error] Failed sending to ${email}:`, err.message);
-        console.warn(`➡️  [FALLBACK RESET CODE] Code for ${email}: >> ${code} <<\n`);
-        throw new Error(
-            `Password reset email failed via ${senderMode} SMTP: ${err.message}. Please check RESET_EMAIL_USER / RESET_EMAIL_PASS in Server/.env.`
-        );
-    }
+  const { user, senderMode } = config;
+
+  const mailOptions = {
+    from: `"Sound Pulse Security" <${user}>`,
+    to: email,
+    subject: `${code} is your Sound Pulse password reset code`,
+    text: `Hello ${fullName || "Listener"},\n\nWe received a request to reset your Sound Pulse password.\nYour 6-digit password reset code is: ${code}\n\nThis code expires in 15 minutes.\nIf you did not request a password reset, you can safely ignore this email.\n\n— Sound Pulse Security`,
+    html: generateResetEmailHtml(fullName, code)
+  };
+
+  try {
+    const info = await sendMailWithPortFallback(config, mailOptions, `Reset SMTP:${senderMode}`);
+    console.log(
+      `✅ [Reset SMTP:${senderMode}] Password reset code sent to ${email} from ${user} (Message ID: ${info.messageId})`
+    );
+    return {
+      delivered: true,
+      senderMode,
+      messageId: info.messageId
+    };
+  } catch (err) {
+    console.error(`❌ [Reset SMTP:${senderMode} Error] Failed sending to ${email}:`, err.message);
+    console.warn(`➡️  [FALLBACK RESET CODE] Code for ${email}: >> ${code} <<\n`);
+    throw new Error(
+      `Password reset email failed via ${senderMode} SMTP: ${err.message}. Please check RESET_EMAIL_USER / RESET_EMAIL_PASS in Server/.env.`
+    );
+  }
 }
 
 module.exports = {
-    sendVerificationEmail,
-    createTransporter,
-    sendPasswordResetEmail,
-    createResetTransporter,
-    getResetMailConfig
+  sendVerificationEmail,
+  createTransporter,
+  sendPasswordResetEmail,
+  createResetTransporter,
+  getResetMailConfig
 };
