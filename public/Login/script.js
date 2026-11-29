@@ -1,77 +1,60 @@
-function togglePasswordVisibility(inputId, btn) {
-    const input = document.getElementById(inputId);
-    if (!input) return;
-    const icon = btn?.querySelector("i");
-    const isPassword = input.type === "password";
-    input.type = isPassword ? "text" : "password";
-    if (icon) {
-        icon.className = isPassword ? "fa-solid fa-eye-slash" : "fa-solid fa-eye";
+/* ==========================================================================
+   SOHIFY — SIGN IN + FORGOT PASSWORD
+   ========================================================================== */
+
+const API = "/api/users";
+const MIN_PASSWORD = 8;
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_KEYS = [
+    "sohify_token",
+    "sohify_user",
+    "sohify_username",
+    "sohify_user_id",
+    "sohify_is_admin",
+    "sohify_avatar",
+    "sohify_remember_me",
+    "sohify_remember_expires_at"
+];
+const REMEMBER_EMAIL_KEY = "sohify_remember_email";
+
+const $ = (id) => document.getElementById(id);
+
+/* ---------- Small helpers ---------- */
+async function postJSON(path, body) {
+    const res = await fetch(`${API}${path}`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+}
+
+function setBusy(btn, busy, label) {
+    if (!btn) return;
+    if (busy) {
+        btn.dataset.label = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>${label}</span>`;
+    } else {
+        btn.disabled = false;
+        if (btn.dataset.label) btn.innerHTML = btn.dataset.label;
     }
 }
 
-const API_BASE = "/api/users";
-const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
-const MIN_PASSWORD = 8;
+function showAlert(el, message, type = "error") {
+    if (!el) return;
+    el.className = `form-alert ${type}`;
+    el.textContent = message;
+    el.hidden = !message;
+}
 
-const loginForm = document.getElementById("loginForm");
-const emailInput = document.getElementById("email");
-const passwordInput = document.getElementById("password");
-const rememberCheckbox = document.getElementById("remember");
-const emailError = document.getElementById("emailError");
-const passwordError = document.getElementById("passwordError");
-const loginStatusAlert = document.getElementById("loginStatusAlert");
-
-const sessionResumeBanner = document.getElementById("sessionResumeBanner");
-const sessionResumeText = document.getElementById("sessionResumeText");
-const sessionDismissBtn = document.getElementById("sessionDismissBtn");
-
-// Forgot Password Modal Elements
-const forgotPasswordBtn = document.getElementById("forgotPasswordBtn");
-const forgotPasswordModal = document.getElementById("forgotPasswordModal");
-const fpCloseModalBtn = document.getElementById("fpCloseModalBtn");
-const fpAlertBanner = document.getElementById("fpAlertBanner");
-
-const fpStepBadge1 = document.getElementById("fpStepBadge1");
-const fpStepBadge2 = document.getElementById("fpStepBadge2");
-const fpStepBadge3 = document.getElementById("fpStepBadge3");
-const fpStepLine1 = document.getElementById("fpStepLine1");
-const fpStepLine2 = document.getElementById("fpStepLine2");
-
-const fpStepEmailForm = document.getElementById("fpStepEmailForm");
-const fpEmailInput = document.getElementById("fpEmail");
-const fpEmailError = document.getElementById("fpEmailError");
-const fpSendCodeBtn = document.getElementById("fpSendCodeBtn");
-
-const fpStepCodeForm = document.getElementById("fpStepCodeForm");
-const fpTargetEmail = document.getElementById("fpTargetEmail");
-const fpOtpDigits = document.querySelectorAll(".fp-otp-digit");
-const fpCodeError = document.getElementById("fpCodeError");
-const fpVerifyCodeBtn = document.getElementById("fpVerifyCodeBtn");
-const fpResendBtn = document.getElementById("fpResendBtn");
-const fpBackToEmailBtn = document.getElementById("fpBackToEmailBtn");
-
-const fpStepNewPassForm = document.getElementById("fpStepNewPassForm");
-const fpVerifiedEmailText = document.getElementById("fpVerifiedEmailText");
-const fpNewPasswordInput = document.getElementById("fpNewPassword");
-const fpConfirmPasswordInput = document.getElementById("fpConfirmPassword");
-const fpStrengthMeter = document.getElementById("fpStrengthMeter");
-const fpNewPasswordError = document.getElementById("fpNewPasswordError");
-const fpConfirmPasswordError = document.getElementById("fpConfirmPasswordError");
-const fpResetSubmitBtn = document.getElementById("fpResetSubmitBtn");
-
-let currentResetEmail = "";
-let currentResetToken = "";
-let fpResendTimer = null;
-
-function clearPersistentAuthKeys() {
-    localStorage.removeItem("sohify_token");
-    localStorage.removeItem("sohify_user");
-    localStorage.removeItem("sohify_username");
-    localStorage.removeItem("sohify_user_id");
-    localStorage.removeItem("sohify_is_admin");
-    localStorage.removeItem("sohify_remember_me");
-    localStorage.removeItem("sohify_remember_expires_at");
-    localStorage.removeItem("sohify_remember_email");
+function clearSession() {
+    SESSION_KEYS.forEach((k) => {
+        localStorage.removeItem(k);
+        sessionStorage.removeItem(k);
+    });
 }
 
 function purgeExpiredRememberedSession() {
@@ -80,61 +63,122 @@ function purgeExpiredRememberedSession() {
     if (expiresRaw) {
         const expiresAt = Number(expiresRaw);
         if (!Number.isFinite(expiresAt) || Date.now() > expiresAt) {
-            clearPersistentAuthKeys();
+            clearSession();
+            localStorage.removeItem(REMEMBER_EMAIL_KEY);
             return true;
         }
     } else if (!hasRememberFlag && localStorage.getItem("sohify_user")) {
-        // Legacy un-remembered localStorage entry without expiry -> clear cleanly
-        localStorage.removeItem("sohify_token");
-        localStorage.removeItem("sohify_user");
-        localStorage.removeItem("sohify_username");
-        localStorage.removeItem("sohify_user_id");
-        localStorage.removeItem("sohify_is_admin");
+        clearSession();
     }
     return false;
 }
 
-function escapeHtml(str) {
-    return String(str ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;");
-}
+function saveSession(token, user, remember, expiresAt) {
+    clearSession();
+    const username = user.name || user.email.split("@")[0];
+    const isAdminStr = String(Boolean(user.isAdmin));
 
-function showLoginStatus(message, type = "success") {
-    if (!loginStatusAlert) return;
-    if (!message) {
-        loginStatusAlert.style.display = "none";
-        loginStatusAlert.textContent = "";
-        loginStatusAlert.className = "login-status-alert";
-        return;
+    sessionStorage.setItem("sohify_token", token);
+    sessionStorage.setItem("sohify_user", user.email);
+    sessionStorage.setItem("sohify_username", username);
+    sessionStorage.setItem("sohify_user_id", user.id);
+    sessionStorage.setItem("sohify_is_admin", isAdminStr);
+    if (user.avatarUrl) sessionStorage.setItem("sohify_avatar", user.avatarUrl);
+
+    if (remember) {
+        localStorage.setItem("sohify_token", token);
+        localStorage.setItem("sohify_user", user.email);
+        localStorage.setItem("sohify_username", username);
+        localStorage.setItem("sohify_user_id", user.id);
+        localStorage.setItem("sohify_is_admin", isAdminStr);
+        if (user.avatarUrl) localStorage.setItem("sohify_avatar", user.avatarUrl);
+        localStorage.setItem("sohify_remember_me", "true");
+        localStorage.setItem(REMEMBER_EMAIL_KEY, user.email);
+        localStorage.setItem("sohify_remember_expires_at", String(Number(expiresAt) || Date.now() + THIRTY_DAYS_MS));
+    } else {
+        localStorage.removeItem(REMEMBER_EMAIL_KEY);
     }
-    loginStatusAlert.className = `login-status-alert ${type}`;
-    loginStatusAlert.innerHTML = `<i class="fa-solid ${type === "success" ? "fa-circle-check" : "fa-circle-info"}"></i> <span>${escapeHtml(message)}</span>`;
-    loginStatusAlert.style.display = "flex";
 }
 
-function showFieldError(field, message) {
-    if (field === "email") emailError.textContent = message;
-    else if (field === "password") passwordError.textContent = message;
-    else emailError.textContent = message;
+function getStoredToken() {
+    return sessionStorage.getItem("sohify_token") || localStorage.getItem("sohify_token") || "";
 }
 
-emailInput?.addEventListener("input", () => {
+/* ---------- Password show/hide (all fields) ---------- */
+document.querySelectorAll(".toggle-btn[data-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        const input = $(btn.dataset.toggle);
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        btn.querySelector("i").className = show ? "fa-solid fa-eye-slash" : "fa-solid fa-eye";
+        btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    });
+});
+
+/* ---------- View switching ---------- */
+const views = {
+    login: $("loginView"),
+    forgotEmail: $("forgotEmailView"),
+    forgotCode: $("forgotCodeView"),
+    forgotNew: $("forgotNewView"),
+    forgotDone: $("forgotDoneView")
+};
+
+function showView(name) {
+    Object.entries(views).forEach(([key, el]) => (el.hidden = key !== name));
+    const focusMap = {
+        login: () => ($("email").value ? $("password") : $("email")).focus(),
+        forgotEmail: () => $("forgotEmail").focus(),
+        forgotCode: () => otpDigits[0].focus(),
+        forgotNew: () => $("newPassword").focus(),
+        forgotDone: () => $("backToLoginBtn").focus()
+    };
+    setTimeout(() => focusMap[name]?.(), 50);
+}
+
+document.querySelectorAll("[data-back]").forEach((btn) => btn.addEventListener("click", () => showView(btn.dataset.back)));
+
+/* ==========================================================================
+   1. SIGN IN
+   ========================================================================== */
+const loginForm = $("loginForm");
+const emailInput = $("email");
+const passwordInput = $("password");
+const rememberCheckbox = $("remember");
+const emailError = $("emailError");
+const passwordError = $("passwordError");
+const loginAlert = $("loginAlert");
+const loginBtn = $("loginBtn");
+const sessionResumeBanner = $("sessionResumeBanner");
+const sessionResumeTitle = $("sessionResumeTitle");
+const sessionResumeText = $("sessionResumeText");
+const sessionDismissBtn = $("sessionDismissBtn");
+
+emailInput.addEventListener("input", () => {
     emailError.textContent = "";
-    showLoginStatus("");
+    showAlert(loginAlert, "");
 });
-passwordInput?.addEventListener("input", () => {
-    passwordError.textContent = "";
+passwordInput.addEventListener("input", () => (passwordError.textContent = ""));
+
+// Caps Lock warning
+passwordInput.addEventListener("keyup", (e) => {
+    if (typeof e.getModifierState === "function") $("capsHint").hidden = !e.getModifierState("CapsLock");
 });
+passwordInput.addEventListener("blur", () => ($("capsHint").hidden = true));
+
+function safeNextUrl() {
+    const next = new URLSearchParams(location.search).get("next");
+    return next && next.startsWith("/") && !next.startsWith("//") ? next : "/Dashboard";
+}
 
 window.addEventListener("DOMContentLoaded", async () => {
     purgeExpiredRememberedSession();
 
+    const params = new URLSearchParams(location.search);
+    const wantsReset = params.get("forgot") === "1";
+
     const signupEmail = localStorage.getItem("sohify_signup_email");
-    const rememberedEmail = localStorage.getItem("sohify_remember_email");
+    const rememberedEmail = localStorage.getItem(REMEMBER_EMAIL_KEY);
     const isRemembered = localStorage.getItem("sohify_remember_me") === "true";
 
     if (signupEmail) {
@@ -143,587 +187,401 @@ window.addEventListener("DOMContentLoaded", async () => {
         localStorage.removeItem("sohify_signup_name");
     } else if (rememberedEmail && isRemembered) {
         emailInput.value = rememberedEmail;
-        if (rememberCheckbox) rememberCheckbox.checked = true;
+        rememberCheckbox.checked = true;
     }
 
-    // Check if there is an active 30-day session cookie or remembered token on the server
+    if (params.get("expired") === "1") {
+        showAlert(loginAlert, "Your session expired. Please sign in again.", "info");
+    }
+
+    if (wantsReset) {
+        $("forgotEmail").value = (params.get("email") || emailInput.value || "").trim();
+        showView("forgotEmail");
+        return;
+    }
+
+    // Check active server session (cookie or Bearer token)
+    const token = getStoredToken();
     try {
-        const storedToken = sessionStorage.getItem("sohify_token") || localStorage.getItem("sohify_token") || "";
-        const res = await fetch(`${API_BASE}/session`, {
+        const res = await fetch(`${API}/session`, {
             credentials: "same-origin",
-            headers: storedToken && storedToken.includes(".") ? { Authorization: `Bearer ${storedToken}` } : {}
+            headers: token && token.includes(".") ? { Authorization: `Bearer ${token}` } : {}
         });
-
         if (res.ok) {
-            const payload = await res.json();
-            if (payload.authenticated && payload.data && payload.rememberMe) {
+            const payload = await res.json().catch(() => ({}));
+            if (payload.authenticated && payload.data) {
                 const u = payload.data;
-                if (sessionResumeText) {
-                    sessionResumeText.textContent = `${u.name || "Listener"} (${u.email})`;
-                }
-                if (sessionResumeBanner) {
-                    sessionResumeBanner.style.display = "flex";
-                }
-                if (!emailInput.value) emailInput.value = u.email;
-                if (rememberCheckbox) rememberCheckbox.checked = true;
-
-                // Keep localStorage synced with verified server expiry
                 const username = u.name || u.email.split("@")[0];
-                localStorage.setItem("sohify_user", u.email);
-                localStorage.setItem("sohify_username", username);
-                localStorage.setItem("sohify_user_id", u.id);
-                localStorage.setItem("sohify_is_admin", String(Boolean(u.isAdmin)));
-                localStorage.setItem("sohify_remember_me", "true");
-                localStorage.setItem("sohify_remember_email", u.email);
-                if (payload.expiresAt) {
-                    localStorage.setItem("sohify_remember_expires_at", String(payload.expiresAt));
+                if (payload.rememberMe) {
+                    sessionResumeTitle.textContent = "30-day session active";
+                    sessionResumeText.textContent = `${username} (${u.email})`;
+                    $("sessionResumeContinue").href = safeNextUrl();
+                    sessionResumeBanner.hidden = false;
+                    if (!emailInput.value) emailInput.value = u.email;
+                    rememberCheckbox.checked = true;
+
+                    localStorage.setItem("sohify_user", u.email);
+                    localStorage.setItem("sohify_username", username);
+                    localStorage.setItem("sohify_user_id", u.id);
+                    localStorage.setItem("sohify_is_admin", String(Boolean(u.isAdmin)));
+                    if (u.avatarUrl) localStorage.setItem("sohify_avatar", u.avatarUrl);
+                    localStorage.setItem("sohify_remember_me", "true");
+                    localStorage.setItem(REMEMBER_EMAIL_KEY, u.email);
+                    if (payload.expiresAt) {
+                        localStorage.setItem("sohify_remember_expires_at", String(payload.expiresAt));
+                    }
+                } else {
+                    window.location.replace(safeNextUrl());
+                    return;
                 }
             }
         } else if (res.status === 401 && isRemembered) {
-            // Server rejected expired/invalidated remembered session -> clean stale local keys
-            clearPersistentAuthKeys();
+            clearSession();
+            localStorage.removeItem(REMEMBER_EMAIL_KEY);
         }
     } catch {
-        // Offline / server busy: stay graceful
+        /* offline — stay on the page */
     }
 
-    if (emailInput.value) {
-        passwordInput.focus();
-    } else {
-        emailInput.focus();
-    }
+    (emailInput.value ? passwordInput : emailInput).focus();
 });
 
 sessionDismissBtn?.addEventListener("click", async () => {
-    clearPersistentAuthKeys();
-    sessionStorage.clear();
-    if (sessionResumeBanner) sessionResumeBanner.style.display = "none";
-    if (rememberCheckbox) rememberCheckbox.checked = false;
+    clearSession();
+    localStorage.removeItem(REMEMBER_EMAIL_KEY);
+    sessionResumeBanner.hidden = true;
+    rememberCheckbox.checked = false;
     try {
-        await fetch(`${API_BASE}/logout`, { method: "POST", credentials: "same-origin" });
+        await fetch(`${API}/logout`, { method: "POST", credentials: "same-origin" });
     } catch {
-        // Ignore network errors during switch
+        /* ignore network errors */
     }
     emailInput.value = "";
     passwordInput.value = "";
     emailInput.focus();
 });
 
-loginForm?.addEventListener("submit", async (e) => {
+loginForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     emailError.textContent = "";
     passwordError.textContent = "";
-    showLoginStatus("");
+    showAlert(loginAlert, "");
 
     const email = emailInput.value.trim().toLowerCase();
     const password = passwordInput.value;
-    const rememberMe = Boolean(rememberCheckbox && rememberCheckbox.checked);
+    const rememberMe = rememberCheckbox.checked;
 
-    if (!email) return (emailError.textContent = "Please enter your email address.");
-    if (!password) return (passwordError.textContent = "Please enter your password.");
+    if (!email) return (emailError.textContent = "Please enter your email address."), emailInput.focus();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        emailError.textContent = "Please enter a valid email address.";
+        return emailInput.focus();
+    }
+    if (!password) return (passwordError.textContent = "Please enter your password."), passwordInput.focus();
 
-    const submitBtn = loginForm.querySelector("button[type='submit']");
-    const originalHtml = submitBtn.innerHTML;
-    submitBtn.disabled = true;
-    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Signing in...</span>';
-
+    setBusy(loginBtn, true, "Signing in…");
     try {
-        const res = await fetch(`${API_BASE}/login`, {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email, password, rememberMe })
-        });
+        const { ok, data } = await postJSON("/login", { email, password, rememberMe });
 
-        const data = await res.json();
-
-        if (!res.ok || !data.success) {
-            showFieldError(data.field, data.message || "Login failed.");
+        if (!ok || !data.success) {
+            if (data.unverified) {
+                showAlert(loginAlert, "Your email isn't confirmed yet. Please sign up again to get a new code.", "info");
+            } else if (data.field === "email") {
+                emailError.textContent = data.message;
+            } else if (data.field === "password") {
+                passwordError.textContent = data.message;
+                passwordInput.select();
+            } else {
+                showAlert(loginAlert, data.message || "Sign in failed. Please try again.");
+            }
             return;
         }
 
-        const user = data.data;
-        const username = user.name || user.email.split("@")[0];
-        const isAdminStr = String(Boolean(user.isAdmin));
-        const token = data.token || "";
-        const expiresAt = Number(data.expiresAt) || Date.now() + THIRTY_DAYS_MS;
-
-        // Always populate current browser tab sessionStorage
-        sessionStorage.setItem("sohify_token", token);
-        sessionStorage.setItem("sohify_user", user.email);
-        sessionStorage.setItem("sohify_username", username);
-        sessionStorage.setItem("sohify_user_id", user.id);
-        sessionStorage.setItem("sohify_is_admin", isAdminStr);
-
-        if (rememberMe) {
-            // Persist 30-day session across restarts & track explicit expiration timestamp
-            localStorage.setItem("sohify_token", token);
-            localStorage.setItem("sohify_user", user.email);
-            localStorage.setItem("sohify_username", username);
-            localStorage.setItem("sohify_user_id", user.id);
-            localStorage.setItem("sohify_is_admin", isAdminStr);
-            localStorage.setItem("sohify_remember_me", "true");
-            localStorage.setItem("sohify_remember_email", user.email);
-            localStorage.setItem("sohify_remember_expires_at", String(expiresAt));
-        } else {
-            // Unchecked: ensure localStorage has NO persistent login keys once browser closes
-            clearPersistentAuthKeys();
-        }
-
-        window.location.href = "/Dashboard";
+        saveSession(data.token || "", data.data, rememberMe, data.expiresAt);
+        window.location.href = safeNextUrl();
     } catch (err) {
         console.error("Login error:", err);
-        emailError.textContent = "Network error. Please check your connection and try again.";
+        showAlert(loginAlert, "Can't reach the server. Check your connection and try again.");
     } finally {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = originalHtml;
+        setBusy(loginBtn, false);
     }
 });
 
 /* ==========================================================================
-   FORGOT PASSWORD 3-STEP MODAL CONTROLLER
+   2. FORGOT PASSWORD — request code
    ========================================================================== */
-function setFpAlert(message = "", type = "info") {
-    if (!fpAlertBanner) return;
-    if (!message) {
-        fpAlertBanner.style.display = "none";
-        fpAlertBanner.innerHTML = "";
-        fpAlertBanner.className = "fp-alert";
-        return;
+let resetEmail = "";
+let resetToken = "";
+let countdownTimer = null;
+
+$("forgotLink").addEventListener("click", () => {
+    $("forgotEmail").value = emailInput.value.trim();
+    $("forgotEmailError").textContent = "";
+    showAlert($("forgotEmailAlert"), "");
+    showView("forgotEmail");
+});
+
+$("forgotEmail").addEventListener("input", () => ($("forgotEmailError").textContent = ""));
+
+$("forgotEmailForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("forgotEmail").value.trim().toLowerCase();
+    showAlert($("forgotEmailAlert"), "");
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        $("forgotEmailError").textContent = "Please enter a valid email address.";
+        return $("forgotEmail").focus();
     }
-    fpAlertBanner.className = `fp-alert ${type}`;
-    fpAlertBanner.innerHTML = message;
-    fpAlertBanner.style.display = "block";
-}
 
-function clearFpErrors() {
-    if (fpEmailError) fpEmailError.textContent = "";
-    if (fpCodeError) fpCodeError.textContent = "";
-    if (fpNewPasswordError) fpNewPasswordError.textContent = "";
-    if (fpConfirmPasswordError) fpConfirmPasswordError.textContent = "";
-}
-
-function resetFpPasswordVisibility() {
-    forgotPasswordModal?.querySelectorAll(".toggle-btn").forEach((btn) => {
-        const i = btn.querySelector("i");
-        if (i) i.className = "fa-solid fa-eye";
-    });
-    if (fpNewPasswordInput) fpNewPasswordInput.type = "password";
-    if (fpConfirmPasswordInput) fpConfirmPasswordInput.type = "password";
-}
-
-function updateFpStrengthMeter(pw) {
-    const bars = fpStrengthMeter?.querySelectorAll("span") || [];
-    let score = 0;
-    if (pw.length >= MIN_PASSWORD) score++;
-    if (/[A-Z]/.test(pw)) score++;
-    if (/[0-9]/.test(pw)) score++;
-    if (/[^A-Za-z0-9]/.test(pw)) score++;
-
-    bars.forEach((bar, i) => {
-        bar.classList.remove("weak", "medium", "strong");
-        if (i < score) {
-            if (score <= 2) bar.classList.add("weak");
-            else if (score === 3) bar.classList.add("medium");
-            else bar.classList.add("strong");
+    const btn = $("forgotEmailBtn");
+    setBusy(btn, true, "Sending code…");
+    try {
+        const { ok, data } = await postJSON("/forgot-password/send-code", { email });
+        if (!ok || !data.success) {
+            if (data.field === "email") $("forgotEmailError").textContent = data.message;
+            else showAlert($("forgotEmailAlert"), data.message || "Couldn't send the code. Please try again.");
+            return;
         }
-    });
-}
-
-function setFpStep(stepNum) {
-    clearFpErrors();
-
-    if (fpStepEmailForm) fpStepEmailForm.style.display = stepNum === 1 ? "block" : "none";
-    if (fpStepCodeForm) fpStepCodeForm.style.display = stepNum === 2 ? "block" : "none";
-    if (fpStepNewPassForm) fpStepNewPassForm.style.display = stepNum === 3 ? "block" : "none";
-
-    [fpStepBadge1, fpStepBadge2, fpStepBadge3].forEach((el, idx) => {
-        if (!el) return;
-        const s = idx + 1;
-        el.classList.toggle("active", s === stepNum);
-        el.classList.toggle("done", s < stepNum);
-    });
-    if (fpStepLine1) fpStepLine1.classList.toggle("done", stepNum > 1);
-    if (fpStepLine2) fpStepLine2.classList.toggle("done", stepNum > 2);
-
-    if (stepNum === 1) {
-        if (fpResendTimer) clearInterval(fpResendTimer);
-        setTimeout(() => fpEmailInput?.focus(), 60);
-    } else if (stepNum === 2) {
-        if (fpTargetEmail) fpTargetEmail.textContent = currentResetEmail;
-        fpOtpDigits.forEach((d) => {
-            d.value = "";
-            d.classList.remove("filled");
-            d.style.borderColor = "";
-        });
-        setTimeout(() => fpOtpDigits[0]?.focus(), 80);
-    } else if (stepNum === 3) {
-        if (fpResendTimer) clearInterval(fpResendTimer);
-        if (fpVerifiedEmailText) fpVerifiedEmailText.textContent = currentResetEmail;
-        setTimeout(() => fpNewPasswordInput?.focus(), 80);
+        resetEmail = data.email || email;
+        $("resetTargetEmail").textContent = resetEmail;
+        resetOtp();
+        showAlert(
+            $("forgotCodeAlert"),
+            data.simulated
+                ? "Dev mode: SMTP isn't configured, so the code was printed in the server terminal."
+                : `A 6-digit password reset code was sent to ${resetEmail}.`,
+            data.simulated ? "info" : "success"
+        );
+        startCountdown(45);
+        showView("forgotCode");
+    } catch {
+        showAlert($("forgotEmailAlert"), "Can't reach the server. Check your connection and try again.");
+    } finally {
+        setBusy(btn, false);
     }
-}
+});
 
-function startFpResendCountdown(seconds = 45) {
-    if (fpResendTimer) clearInterval(fpResendTimer);
-    if (!fpResendBtn) return;
-
-    let timeLeft = seconds;
-    fpResendBtn.disabled = true;
-    fpResendBtn.innerHTML = `Resend (<span id="fpResendCountdown">${timeLeft}</span>s)`;
-
-    fpResendTimer = setInterval(() => {
-        timeLeft -= 1;
-        const span = document.getElementById("fpResendCountdown");
-        if (span) span.textContent = timeLeft;
-
-        if (timeLeft <= 0) {
-            clearInterval(fpResendTimer);
-            fpResendBtn.disabled = false;
-            fpResendBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Resend Code';
+/* ---------- Resend countdown ---------- */
+function startCountdown(seconds) {
+    const btn = $("resendResetBtn");
+    clearInterval(countdownTimer);
+    let left = seconds;
+    btn.disabled = true;
+    btn.innerHTML = `resend in <span id="resendCountdown">${left}</span>s`;
+    countdownTimer = setInterval(() => {
+        left -= 1;
+        const span = $("resendCountdown");
+        if (span) span.textContent = left;
+        if (left <= 0) {
+            clearInterval(countdownTimer);
+            btn.disabled = false;
+            btn.textContent = "resend code";
         }
     }, 1000);
 }
 
-function openForgotPasswordModal() {
-    if (!forgotPasswordModal) return;
-    currentResetEmail = "";
-    currentResetToken = "";
-    setFpAlert("");
-    clearFpErrors();
-    resetFpPasswordVisibility();
-    if (fpNewPasswordInput) fpNewPasswordInput.value = "";
-    if (fpConfirmPasswordInput) fpConfirmPasswordInput.value = "";
-    updateFpStrengthMeter("");
-
-    const prefill = emailInput?.value.trim().toLowerCase();
-    if (fpEmailInput) fpEmailInput.value = prefill || "";
-
-    setFpStep(1);
-    forgotPasswordModal.classList.add("active");
-    forgotPasswordModal.setAttribute("aria-hidden", "false");
-    document.body.style.overflow = "hidden";
-}
-
-function closeForgotPasswordModal() {
-    if (!forgotPasswordModal) return;
-    forgotPasswordModal.classList.remove("active");
-    forgotPasswordModal.setAttribute("aria-hidden", "true");
-    document.body.style.overflow = "";
-    if (fpResendTimer) clearInterval(fpResendTimer);
-    resetFpPasswordVisibility();
-}
-
-forgotPasswordBtn?.addEventListener("click", openForgotPasswordModal);
-fpCloseModalBtn?.addEventListener("click", closeForgotPasswordModal);
-forgotPasswordModal?.addEventListener("click", (e) => {
-    if (e.target === forgotPasswordModal) closeForgotPasswordModal();
-});
-document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && forgotPasswordModal?.classList.contains("active")) {
-        closeForgotPasswordModal();
-    }
-});
-
-fpEmailInput?.addEventListener("input", () => {
-    fpEmailError.textContent = "";
-    setFpAlert("");
-});
-
-fpNewPasswordInput?.addEventListener("input", () => {
-    fpNewPasswordError.textContent = "";
-    setFpAlert("");
-    updateFpStrengthMeter(fpNewPasswordInput.value);
-});
-
-fpConfirmPasswordInput?.addEventListener("input", () => {
-    if (fpNewPasswordInput.value === fpConfirmPasswordInput.value) {
-        fpConfirmPasswordError.textContent = "";
-    }
-    setFpAlert("");
-});
-
-// Step 1 Submit: Send Reset Code
-fpStepEmailForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    clearFpErrors();
-    setFpAlert("");
-
-    const email = (fpEmailInput?.value || "").trim().toLowerCase();
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email || !emailRegex.test(email)) {
-        fpEmailError.textContent = "Please enter a valid account email address.";
-        fpEmailInput?.focus();
-        return;
-    }
-
-    const originalHtml = fpSendCodeBtn.innerHTML;
-    fpSendCodeBtn.disabled = true;
-    fpSendCodeBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Sending reset code...</span>';
-
+$("resendResetBtn").addEventListener("click", async () => {
+    const btn = $("resendResetBtn");
+    if (btn.disabled || !resetEmail) return;
+    btn.disabled = true;
+    btn.textContent = "sending…";
     try {
-        const res = await fetch(`${API_BASE}/forgot-password/send-code`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email })
-        });
-        const data = await res.json();
-
-        if (!res.ok || !data.success) {
-            if (data.field === "email" && fpEmailError) {
-                fpEmailError.textContent = data.message || "Account not found.";
-            } else {
-                setFpAlert(escapeHtml(data.message || "Could not send password reset code."), "error");
-            }
-            return;
+        const { ok, data } = await postJSON("/forgot-password/resend-code", { email: resetEmail });
+        if (!ok || !data.success) {
+            showAlert($("forgotCodeAlert"), data.message || "Couldn't resend the code.");
+            if (/expired|not found/i.test(data.message || "")) return showView("forgotEmail");
+            return startCountdown(10);
         }
-
-        currentResetEmail = data.email || email;
-        setFpStep(2);
-        startFpResendCountdown(45);
-
-        if (data.simulated) {
-            setFpAlert(
-                "<strong>Dev Notice:</strong> SMTP is in preview mode. Your 6-digit password reset code was logged to the server console.",
-                "info"
-            );
-        } else {
-            setFpAlert(
-                `A 6-digit password reset code was sent to <strong>${escapeHtml(currentResetEmail)}</strong>. Check your inbox and spam folder.`,
-                "success"
-            );
-        }
-    } catch (err) {
-        console.error("Forgot password send-code error:", err);
-        setFpAlert("Network error. Please check your connection and try again.", "error");
-    } finally {
-        fpSendCodeBtn.disabled = false;
-        fpSendCodeBtn.innerHTML = originalHtml;
+        resetOtp();
+        showAlert(
+            $("forgotCodeAlert"),
+            data.simulated ? "Dev mode: new code printed in the server terminal." : "A new code is on its way.",
+            data.simulated ? "info" : "success"
+        );
+        startCountdown(45);
+    } catch {
+        showAlert($("forgotCodeAlert"), "Can't reach the server. Try again in a moment.");
+        startCountdown(10);
     }
 });
 
-// Step 2: OTP Digit Interactions
-function getFpEnteredOtp() {
-    return Array.from(fpOtpDigits).map((input) => input.value.trim()).join("");
+/* ==========================================================================
+   3. FORGOT PASSWORD — verify code (6 boxes, paste + backspace support)
+   ========================================================================== */
+const otpDigits = Array.from(document.querySelectorAll(".otp-digit"));
+
+function getOtp() {
+    return otpDigits.map((i) => i.value).join("");
 }
-
-fpOtpDigits.forEach((digitInput, index) => {
-    digitInput.addEventListener("input", (e) => {
-        const val = e.target.value.replace(/\D/g, "");
-        e.target.value = val;
-
-        if (val) {
-            digitInput.classList.add("filled");
-            if (fpCodeError) fpCodeError.textContent = "";
-            if (index < fpOtpDigits.length - 1) {
-                fpOtpDigits[index + 1].focus();
-            } else if (getFpEnteredOtp().length === 6) {
-                fpStepCodeForm?.requestSubmit();
-            }
-        } else {
-            digitInput.classList.remove("filled");
+function resetOtp() {
+    otpDigits.forEach((i) => {
+        i.value = "";
+        i.classList.remove("filled", "invalid");
+    });
+    $("forgotCodeError").textContent = "";
+}
+function fillOtp(digits, startAt = 0) {
+    digits.split("").forEach((d, n) => {
+        const box = otpDigits[startAt + n];
+        if (box) {
+            box.value = d;
+            box.classList.add("filled");
         }
     });
+    const next = otpDigits.find((i) => !i.value);
+    (next || otpDigits[5]).focus();
+    if (getOtp().length === 6) $("forgotCodeForm").requestSubmit();
+}
 
-    digitInput.addEventListener("keydown", (e) => {
-        if (e.key === "Backspace") {
-            if (!digitInput.value && index > 0) {
-                fpOtpDigits[index - 1].focus();
-                fpOtpDigits[index - 1].value = "";
-                fpOtpDigits[index - 1].classList.remove("filled");
-            } else {
-                digitInput.value = "";
-                digitInput.classList.remove("filled");
-            }
+otpDigits.forEach((box, index) => {
+    box.addEventListener("input", () => {
+        const val = box.value.replace(/\D/g, "");
+        $("forgotCodeError").textContent = "";
+        otpDigits.forEach((d) => d.classList.remove("invalid"));
+        if (val.length > 1) {
+            box.value = "";
+            return fillOtp(val.slice(0, 6 - index), index);
+        }
+        box.value = val;
+        box.classList.toggle("filled", !!val);
+        if (val && index < 5) otpDigits[index + 1].focus();
+        if (getOtp().length === 6) $("forgotCodeForm").requestSubmit();
+    });
+
+    box.addEventListener("keydown", (e) => {
+        if (e.key === "Backspace" && !box.value && index > 0) {
+            otpDigits[index - 1].value = "";
+            otpDigits[index - 1].classList.remove("filled");
+            otpDigits[index - 1].focus();
+            e.preventDefault();
         } else if (e.key === "ArrowLeft" && index > 0) {
-            fpOtpDigits[index - 1].focus();
-        } else if (e.key === "ArrowRight" && index < fpOtpDigits.length - 1) {
-            fpOtpDigits[index + 1].focus();
+            otpDigits[index - 1].focus();
+        } else if (e.key === "ArrowRight" && index < 5) {
+            otpDigits[index + 1].focus();
         }
     });
 
-    digitInput.addEventListener("paste", (e) => {
+    box.addEventListener("focus", () => box.select());
+
+    box.addEventListener("paste", (e) => {
         e.preventDefault();
-        const clipboard = (e.clipboardData || window.clipboardData).getData("text") || "";
-        const digits = clipboard.replace(/\D/g, "").slice(0, 6);
+        const digits = (e.clipboardData || window.clipboardData).getData("text").replace(/\D/g, "").slice(0, 6);
         if (!digits) return;
-
-        digits.split("").forEach((d, i) => {
-            if (fpOtpDigits[i]) {
-                fpOtpDigits[i].value = d;
-                fpOtpDigits[i].classList.add("filled");
-            }
-        });
-
-        if (digits.length === 6) {
-            fpOtpDigits[5].focus();
-            fpStepCodeForm?.requestSubmit();
-        } else {
-            fpOtpDigits[Math.min(digits.length, fpOtpDigits.length - 1)].focus();
-        }
+        resetOtp();
+        fillOtp(digits, 0);
     });
 });
 
-// Step 2 Submit: Verify Code
-fpStepCodeForm?.addEventListener("submit", async (e) => {
+let verifyingCode = false;
+$("forgotCodeForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (fpCodeError) fpCodeError.textContent = "";
-    setFpAlert("");
-
-    const code = getFpEnteredOtp();
+    if (verifyingCode) return;
+    const code = getOtp();
     if (code.length !== 6) {
-        fpCodeError.textContent = "Please enter all 6 digits of your reset code.";
-        for (const input of fpOtpDigits) {
-            if (!input.value) {
-                input.focus();
-                break;
-            }
-        }
-        return;
+        $("forgotCodeError").textContent = "Please enter all 6 digits.";
+        return (otpDigits.find((i) => !i.value) || otpDigits[0]).focus();
     }
 
-    const originalHtml = fpVerifyCodeBtn.innerHTML;
-    fpVerifyCodeBtn.disabled = true;
-    fpVerifyCodeBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Verifying code...</span>';
-
+    const btn = $("forgotCodeBtn");
+    verifyingCode = true;
+    setBusy(btn, true, "Verifying…");
     try {
-        const res = await fetch(`${API_BASE}/forgot-password/verify-code`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email: currentResetEmail, code })
-        });
-        const data = await res.json();
-
-        if (!res.ok || !data.success) {
-            fpCodeError.textContent = data.message || "Invalid reset code.";
-            fpOtpDigits.forEach((d) => {
-                d.style.borderColor = "#fb7185";
-                setTimeout(() => (d.style.borderColor = ""), 1400);
+        const { ok, data } = await postJSON("/forgot-password/verify-code", { email: resetEmail, code });
+        if (!ok || !data.success) {
+            $("forgotCodeError").textContent = data.message || "That code didn't work.";
+            otpDigits.forEach((d) => {
+                d.classList.add("invalid");
+                d.value = "";
+                d.classList.remove("filled");
             });
+            otpDigits[0].focus();
             return;
         }
-
-        currentResetToken = data.resetToken || "";
-        setFpAlert("");
-        setFpStep(3);
-    } catch (err) {
-        console.error("Verify reset code error:", err);
-        setFpAlert("Network error verifying reset code.", "error");
+        resetToken = data.resetToken;
+        clearInterval(countdownTimer);
+        $("resetUsername").value = resetEmail;
+        $("newPassword").value = "";
+        $("confirmNewPassword").value = "";
+        updateStrength("");
+        showView("forgotNew");
+    } catch {
+        $("forgotCodeError").textContent = "Can't reach the server. Try again.";
     } finally {
-        fpVerifyCodeBtn.disabled = false;
-        fpVerifyCodeBtn.innerHTML = originalHtml;
+        verifyingCode = false;
+        setBusy(btn, false);
     }
 });
 
-fpResendBtn?.addEventListener("click", async () => {
-    if (fpResendBtn.disabled || !currentResetEmail) return;
-    fpResendBtn.disabled = true;
-    fpResendBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Sending...';
-    setFpAlert("");
-    if (fpCodeError) fpCodeError.textContent = "";
+/* ==========================================================================
+   4. FORGOT PASSWORD — set new password
+   ========================================================================== */
+function updateStrength(val) {
+    let score = 0;
+    if (val.length >= MIN_PASSWORD) score++;
+    if (/[A-Z]/.test(val) && /[a-z]/.test(val)) score++;
+    if (/[0-9]/.test(val)) score++;
+    if (/[^A-Za-z0-9]/.test(val)) score++;
+    const level = score <= 1 ? "weak" : score <= 3 ? "medium" : "strong";
+    $("strengthMeter").querySelectorAll("span").forEach((bar, i) => {
+        bar.className = val && i < Math.max(score, 1) ? level : "";
+    });
+}
 
-    try {
-        const res = await fetch(`${API_BASE}/forgot-password/resend-code`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email: currentResetEmail })
-        });
-        const data = await res.json();
-
-        if (!res.ok || !data.success) {
-            setFpAlert(escapeHtml(data.message || "Could not resend reset code."), "error");
-            startFpResendCountdown(15);
-            return;
-        }
-
-        fpOtpDigits.forEach((d) => {
-            d.value = "";
-            d.classList.remove("filled");
-        });
-        fpOtpDigits[0]?.focus();
-
-        if (data.simulated) {
-            setFpAlert("<strong>Dev Notice:</strong> New 6-digit password reset code logged to the server console.", "info");
-        } else {
-            setFpAlert(`A fresh reset code was sent to <strong>${escapeHtml(currentResetEmail)}</strong>.`, "success");
-        }
-        startFpResendCountdown(45);
-    } catch (err) {
-        console.error("Resend reset code error:", err);
-        setFpAlert("Network error while resending code.", "error");
-        startFpResendCountdown(15);
-    }
+$("newPassword").addEventListener("input", (e) => {
+    updateStrength(e.target.value);
+    $("newPasswordError").textContent = "";
 });
+$("confirmNewPassword").addEventListener("input", () => ($("confirmNewPasswordError").textContent = ""));
 
-fpBackToEmailBtn?.addEventListener("click", () => {
-    setFpAlert("");
-    setFpStep(1);
-});
-
-// Step 3 Submit: Reset Password
-fpStepNewPassForm?.addEventListener("submit", async (e) => {
+$("forgotNewForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    clearFpErrors();
-    setFpAlert("");
-
-    const newPassword = fpNewPasswordInput?.value || "";
-    const confirmPassword = fpConfirmPasswordInput?.value || "";
+    const newPassword = $("newPassword").value;
+    const confirmPassword = $("confirmNewPassword").value;
+    showAlert($("forgotNewAlert"), "");
 
     if (newPassword.length < MIN_PASSWORD) {
-        fpNewPasswordError.textContent = `Password must be at least ${MIN_PASSWORD} characters.`;
-        fpNewPasswordInput?.focus();
-        return;
+        $("newPasswordError").textContent = `Password must be at least ${MIN_PASSWORD} characters.`;
+        return $("newPassword").focus();
     }
     if (newPassword !== confirmPassword) {
-        fpConfirmPasswordError.textContent = "Passwords do not match.";
-        fpConfirmPasswordInput?.focus();
-        return;
+        $("confirmNewPasswordError").textContent = "Passwords do not match.";
+        return $("confirmNewPassword").focus();
     }
 
-    const originalHtml = fpResetSubmitBtn.innerHTML;
-    fpResetSubmitBtn.disabled = true;
-    fpResetSubmitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Updating password...</span>';
-
+    const btn = $("forgotNewBtn");
+    setBusy(btn, true, "Updating…");
     try {
-        const res = await fetch(`${API_BASE}/forgot-password/reset`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                email: currentResetEmail,
-                resetToken: currentResetToken,
-                newPassword,
-                confirmPassword
-            })
+        const { ok, data } = await postJSON("/forgot-password/reset", {
+            email: resetEmail,
+            resetToken,
+            newPassword,
+            confirmPassword
         });
-        const data = await res.json();
-
-        if (!res.ok || !data.success) {
-            if (data.field === "newPassword") {
-                fpNewPasswordError.textContent = data.message;
-            } else if (data.field === "confirmPassword") {
-                fpConfirmPasswordError.textContent = data.message;
-            } else {
-                setFpAlert(escapeHtml(data.message || "Could not reset password."), "error");
+        if (!ok || !data.success) {
+            if (/expired|not verified|missing/i.test(data.message || "")) {
+                showAlert($("forgotEmailAlert"), data.message, "error");
+                $("forgotEmail").value = resetEmail;
+                return showView("forgotEmail");
             }
+            if (data.field === "newPassword") $("newPasswordError").textContent = data.message;
+            else if (data.field === "confirmPassword") $("confirmNewPasswordError").textContent = data.message;
+            else showAlert($("forgotNewAlert"), data.message || "Couldn't update your password.");
             return;
         }
 
-        // Complete! Clear any stale tokens for old password and populate login form
-        clearPersistentAuthKeys();
-        sessionStorage.clear();
-        if (sessionResumeBanner) sessionResumeBanner.style.display = "none";
-
-        const updatedEmail = data.email || currentResetEmail;
-        closeForgotPasswordModal();
-        emailInput.value = updatedEmail;
+        clearSession();
+        sessionResumeBanner.hidden = true;
+        emailInput.value = data.email || resetEmail;
         passwordInput.value = "";
-        showLoginStatus("Password reset complete! Sign in with your new password.", "success");
-        passwordInput.focus();
-    } catch (err) {
-        console.error("Reset password submit error:", err);
-        setFpAlert("Network error. Please try again.", "error");
+        resetToken = "";
+        showView("forgotDone");
+    } catch {
+        showAlert($("forgotNewAlert"), "Can't reach the server. Try again.");
     } finally {
-        fpResetSubmitBtn.disabled = false;
-        fpResetSubmitBtn.innerHTML = originalHtml;
+        setBusy(btn, false);
     }
+});
+
+$("backToLoginBtn").addEventListener("click", () => {
+    showAlert(loginAlert, "Password updated — sign in with your new password.", "success");
+    showView("login");
 });
