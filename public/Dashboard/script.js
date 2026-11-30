@@ -999,11 +999,11 @@ function homeHTML() {
         .join("")}</div>`;
 
     if (state.catalog.length > 0) {
-        state.lists.fresh = { ids: moodIds, label: moodMeta.heading, key: moodMeta.key === "local" ? "uploads" : "songs" };
+        state.lists.fresh = { ids: moodIds, label: moodMeta.heading, key: moodMeta.key === "local" ? "uploads" : "home" };
         const gridBody = moodIds.length
             ? `<div class="card-row one-line">${moodIds.slice(0, 12).map((id) => songCardHTML(state.songs.get(id), "fresh")).join("")}</div>`
             : emptyHTML("fa-music", "No tracks in this view yet", moodMeta.key === "local" ? "Upload a private track to see it here." : "Try another mood filter.");
-        parts.push(sectionHTML(moodMeta.heading, pillsHTML + gridBody, moodMeta.key === "favorites" ? "#/liked" : moodMeta.key === "local" ? "#/uploads" : "#/songs", "moodCatalogSection"));
+        parts.push(sectionHTML(moodMeta.heading, pillsHTML + gridBody, moodMeta.key === "favorites" ? "#/liked" : moodMeta.key === "local" ? "#/uploads" : "", "moodCatalogSection"));
     }
 
     if (state.playlists.length) {
@@ -1061,14 +1061,6 @@ function listView(route) {
     });
 
     switch (route.name) {
-        case "songs":
-            return {
-                key: "songs",
-                label: "All songs",
-                head: { type: "Collection", title: "All songs", icon: "fa-music", iconClass: "songs" },
-                ids: state.catalog,
-                empty: emptyHTML("fa-music", "No songs yet", "Be the first to upload one.", `<button class="btn btn-primary" data-act="upload">Upload a song</button>`)
-            };
         case "liked":
             if (!isLoggedIn()) return loginNeeded("fa-heart", "Liked songs");
             return {
@@ -1076,7 +1068,7 @@ function listView(route) {
                 label: "Liked songs",
                 head: { type: "Collection", title: "Liked songs", icon: "fa-heart", iconClass: "liked", owner: true },
                 ids: state.likedOrder.filter((id) => state.songs.has(id)).reverse(),
-                empty: emptyHTML("fa-heart", "Songs you like will appear here", "Tap the heart on any song to save it.", `<a class="btn btn-secondary" href="#/songs">Browse songs</a>`)
+                empty: emptyHTML("fa-heart", "Songs you like will appear here", "Tap the heart on any song to save it.", `<a class="btn btn-secondary" href="#/">Back to home</a>`)
             };
         case "uploads":
             if (!isLoggedIn()) return loginNeeded("fa-cloud-arrow-up", "My uploads");
@@ -1099,7 +1091,7 @@ function listView(route) {
                 label: "Recently played",
                 head: { type: "Collection", title: "Recently played", icon: "fa-clock-rotate-left", iconClass: "recent", hideTotal: true },
                 ids: state.recent.filter((id) => state.songs.has(id)),
-                empty: emptyHTML("fa-clock-rotate-left", "Nothing played yet", "Songs you play will show up here.", `<a class="btn btn-secondary" href="#/songs">Browse songs</a>`)
+                empty: emptyHTML("fa-clock-rotate-left", "Nothing played yet", "Songs you play will show up here.", `<a class="btn btn-secondary" href="#/">Back to home</a>`)
             };
         case "search": {
             const q = route.q.toLowerCase();
@@ -1509,7 +1501,7 @@ async function loadExternalPlaylist(id) {
 }
 
 /* ==========================================================================
-   7. ROUTER  (#/  #/songs  #/liked  #/uploads  #/recent  #/admin  #/mood/:m  #/playlist/:id  #/search/:q)
+   7. ROUTER  (#/  #/liked  #/uploads  #/recent  #/admin  #/mood/:m  #/playlist/:id  #/search/:q)
    ========================================================================== */
 let lastBrowseHash = "#/";
 
@@ -1525,7 +1517,7 @@ function parseHash() {
         const q = decodeURIComponent(arg || "").trim();
         return q ? { name: "search", q } : { name: "home" };
     }
-    if (["songs", "liked", "uploads", "recent", "admin"].includes(name)) return { name };
+    if (["liked", "uploads", "recent", "admin"].includes(name)) return { name };
     return { name: "home" };
 }
 
@@ -1640,7 +1632,7 @@ function togglePlay() {
     if (!P.currentId) {
         const ids = currentView?.ids?.length ? currentView.ids : state.catalog;
         if (!ids.length) return toast("No songs to play yet");
-        return playList(ids, null, currentView?.key || "songs", currentView?.label || "All songs");
+        return playList(ids, null, currentView?.key || "home", currentView?.label || "Home");
     }
     if (audio.paused) audio.play().catch(() => toast("Couldn't play this song", { type: "error" }));
     else audio.pause();
@@ -2247,7 +2239,7 @@ $("#songForm").addEventListener("submit", async (e) => {
         state.catalog.unshift(song.id);
         adminState.loaded = false;
         closeDialog(songDlg);
-        toast(`"${song.title}" uploaded`, { action: { label: "Play", onClick: () => playList([song.id], song.id, song.isPrivate ? "uploads" : "songs", song.isPrivate ? "My uploads" : "All songs") } });
+        toast(`"${song.title}" uploaded`, { action: { label: "Play", onClick: () => playList([song.id], song.id, song.isPrivate ? "uploads" : "home", song.isPrivate ? "My uploads" : "Home") } });
         renderSidebar();
         renderView({ keepScroll: true });
     } catch (ex) {
@@ -2875,8 +2867,8 @@ async function init() {
 
     if (settings.lastId && state.songs.has(settings.lastId)) {
         P.base = state.catalog.slice();
-        P.contextKey = "songs";
-        P.contextLabel = "All songs";
+        P.contextKey = "home";
+        P.contextLabel = "Home";
         buildOrder(settings.lastId);
         loadSong(settings.lastId, false);
     }
