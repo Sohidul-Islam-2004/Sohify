@@ -35,7 +35,6 @@
 
         <nav class="nav-links" id="navLinks" aria-label="Main">
           <a href="#features">Features</a>
-          <a href="#moods">Moods</a>
           <a href="#how">How it works</a>
           <a href="/Terms">Terms</a>
           <a href="/Login" class="nav-mobile-only" data-guest>Log in</a>
@@ -55,8 +54,8 @@
     <main id="main">
       <!-- HERO -->
       <section class="hero">
-        <div class="container hero-grid">
-          <div class="hero-copy">
+        <div class="container">
+          <div class="hero-inner">
             <span class="eyebrow"><i class="fa-solid fa-headphones"></i> Free web music player</span>
             <h1>Your music.<br /><span class="accent">Your way.</span></h1>
             <p class="hero-sub">
@@ -73,26 +72,15 @@
               <li><i class="fa-solid fa-check"></i> Works on phone &amp; desktop</li>
               <li><i class="fa-solid fa-check"></i> No credit card</li>
             </ul>
-          </div>
 
-          <!-- Player preview (static illustration) -->
-          <div class="hero-visual" aria-hidden="true">
-            <div class="player-preview">
-              <div class="pp-cover">
-                <img src="https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=600&auto=format&fit=crop" alt="" />
+            <div class="live-stats" id="live-stats" aria-label="Platform statistics" aria-live="polite">
+              <div class="stat-item">
+                <strong class="stat-num" id="liveUsersCount" data-stat="users">—</strong>
+                <span class="stat-label">Registered users</span>
               </div>
-              <div class="pp-meta">
-                <strong>Night Drive</strong>
-                <span>Your private vault</span>
-              </div>
-              <div class="pp-progress"><span style="width: 38%"></span></div>
-              <div class="pp-times"><span>1:24</span><span>3:41</span></div>
-              <div class="pp-controls">
-                <i class="fa-solid fa-shuffle"></i>
-                <i class="fa-solid fa-backward-step"></i>
-                <span class="pp-play"><i class="fa-solid fa-pause"></i></span>
-                <i class="fa-solid fa-forward-step"></i>
-                <i class="fa-solid fa-repeat"></i>
+              <div class="stat-item">
+                <strong class="stat-num" id="liveSongsCount" data-stat="songs">—</strong>
+                <span class="stat-label">Public songs</span>
               </div>
             </div>
           </div>
@@ -139,54 +127,6 @@
               <h3>Keyboard shortcuts</h3>
               <p>Space to play, arrows to seek and change volume, S to shuffle — press <kbd>?</kbd> in the player.</p>
             </article>
-          </div>
-        </div>
-      </section>
-
-      <!-- MOODS -->
-      <section class="section" id="moods">
-        <div class="container">
-          <div class="section-head row">
-            <div>
-              <span class="section-tag">Moods</span>
-              <h2>Find your sound</h2>
-            </div>
-            <a href="/Dashboard" class="text-link">Open the player <i class="fa-solid fa-arrow-right"></i></a>
-          </div>
-
-          <div class="cards-grid">
-            <a href="/Dashboard#/mood/acoustic" class="music-card">
-              <div class="card-thumb">
-                <img src="https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=400&auto=format&fit=crop" alt="" loading="lazy" />
-                <span class="play-float"><i class="fa-solid fa-play"></i></span>
-              </div>
-              <h3 class="card-name">Acoustic</h3>
-              <p class="card-desc">Soft guitar and warm vocals</p>
-            </a>
-            <a href="/Dashboard#/mood/synth" class="music-card">
-              <div class="card-thumb">
-                <img src="https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=400&auto=format&fit=crop" alt="" loading="lazy" />
-                <span class="play-float"><i class="fa-solid fa-play"></i></span>
-              </div>
-              <h3 class="card-name">Synth &amp; Electronic</h3>
-              <p class="card-desc">Driving basslines for late nights</p>
-            </a>
-            <a href="/Dashboard#/mood/trending" class="music-card">
-              <div class="card-thumb">
-                <img src="https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=400&auto=format&fit=crop" alt="" loading="lazy" />
-                <span class="play-float"><i class="fa-solid fa-play"></i></span>
-              </div>
-              <h3 class="card-name">Trending</h3>
-              <p class="card-desc">What people are playing now</p>
-            </a>
-            <a href="/Dashboard#/mood/chill" class="music-card">
-              <div class="card-thumb">
-                <img src="https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=400&auto=format&fit=crop" alt="" loading="lazy" />
-                <span class="play-float"><i class="fa-solid fa-play"></i></span>
-              </div>
-              <h3 class="card-name">Chill &amp; Lofi</h3>
-              <p class="card-desc">Calm beats for focus</p>
-            </a>
           </div>
         </div>
       </section>
@@ -249,7 +189,7 @@
           <h4>Listen</h4>
           <a href="/Dashboard">Web player</a>
           <a href="#features">Features</a>
-          <a href="#moods">Moods</a>
+          <a href="#how">How it works</a>
         </div>
         <div class="footer-col">
           <h4>Account</h4>
