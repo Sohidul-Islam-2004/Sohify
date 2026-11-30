@@ -63,3 +63,67 @@ fetch("/api/users/session", {
 // Footer year
 const year = document.getElementById("year");
 if (year) year.textContent = new Date().getFullYear();
+
+// Real-time platform stats (registered users & public songs)
+(function initLiveStats() {
+  const usersEl = document.getElementById("liveUsersCount");
+  const songsEl = document.getElementById("liveSongsCount");
+  if (!usersEl && !songsEl) return;
+
+  let pollTimer = null;
+  let eventSource = null;
+
+  function renderCount(el, value) {
+    if (!el) return;
+    el.textContent = typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? value.toLocaleString()
+      : "—";
+  }
+
+  function applyStats(data) {
+    if (!data || typeof data !== "object") return;
+    if (typeof data.totalUsers === "number") renderCount(usersEl, data.totalUsers);
+    if (typeof data.publicSongs === "number") renderCount(songsEl, data.publicSongs);
+  }
+
+  async function fetchStats() {
+    try {
+      const res = await fetch("/api/stats", { cache: "no-store" });
+      if (res.ok) applyStats(await res.json());
+    } catch {}
+  }
+
+  function startPolling() {
+    if (!pollTimer) pollTimer = window.setInterval(fetchStats, 15000);
+  }
+
+  function stopPolling() {
+    if (!pollTimer) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  fetchStats();
+
+  if (typeof EventSource === "function") {
+    eventSource = new EventSource("/api/stats/stream");
+    eventSource.onopen = stopPolling;
+    eventSource.onmessage = (event) => {
+      try {
+        applyStats(JSON.parse(event.data));
+      } catch {}
+    };
+    eventSource.onerror = startPolling;
+  } else {
+    startPolling();
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") fetchStats();
+  });
+
+  window.addEventListener("beforeunload", () => {
+    stopPolling();
+    if (eventSource) eventSource.close();
+  });
+})();
