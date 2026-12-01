@@ -279,6 +279,7 @@ const state = {
     likedOrder: [],
     liked: new Set(),
     recent: [],
+    localIds: new Set(),
     playlists: [],
     external: new Map(),
     route: { name: "home" },
@@ -315,10 +316,12 @@ const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(set
 
 const isLoggedIn = () => !!state.user;
 const isPublicCatalogSong = (s) => !!(s && !s.isPrivate && s.verificationStatus === "approved");
-const canDeleteSong = (song) => !!(state.user && state.user.isAdmin && song && !song.isPrivate);
+const canDeletePrivateSong = (song) => !!(state.user && song && song.isPrivate && (song.uploadedBy === state.user.id || state.localIds.has(song.id)));
+const canDeleteSong = (song) => !!(state.user && song && (canDeletePrivateSong(song) || (!song.isPrivate && state.user.isAdmin)));
+const canEditPublicSong = (song) => !!(state.user && state.user.isAdmin && song && !song.isPrivate);
 const myUploads = () => (state.user ? state.catalog.filter((id) => {
     const s = state.songs.get(id);
-    return s && (s.uploadedBy === state.user.id || (s.isPrivate && !s.uploadedBy));
+    return s && (s.uploadedBy === state.user.id || state.localIds.has(id) || (s.isPrivate && !s.uploadedBy));
 }) : []);
 
 function mapSong(s) {
@@ -509,6 +512,7 @@ async function loadData() {
         state.liked = new Set(state.likedOrder);
         state.recent = (lib.recentSongs || []).map(String);
         const localSet = new Set((lib.localSongs || []).map(String));
+        state.localIds = localSet;
         state.songs.forEach((s) => {
             if (localSet.has(s.id)) s.isPrivate = true;
         });
@@ -641,15 +645,25 @@ const delSongDlg = $("#deleteSongDialog");
 let pendingDeleteSong = null;
 
 function openDeleteSongDialog(song) {
-    if (!state.user?.isAdmin) return toast("Access restricted to administrators", { type: "error" });
+    if (!state.user) return requireLogin("Log in to manage songs");
     if (!song) return;
-    if (song.isPrivate) return toast("Private vault songs are protected and cannot be deleted by admin", { type: "error" });
+    if (!canDeleteSong(song)) {
+        return toast(
+            song.isPrivate
+                ? "Private vault songs can only be deleted by their owner."
+                : "Access restricted to administrators",
+            { type: "error" }
+        );
+    }
 
     pendingDeleteSong = song;
     $("#delSongCover").src = coverOf(song);
     $("#delSongTitle").textContent = song.title || "Untitled";
     $("#delSongArtist").textContent = song.artist || "Unknown artist";
-    $("#delSongType").textContent = "Public catalog";
+    $("#delSongType").textContent = song.isPrivate ? "Private vault" : "Public catalog";
+    $("#delSongConfirmText").textContent = song.isPrivate
+        ? "Are you sure you want to permanently delete this private song from your vault and playlists?"
+        : "Are you sure you want to permanently delete this song? It will be removed from the catalog, storage, and all user playlists.";
     openDialog(delSongDlg);
     $("#delSongConfirmBtn").focus();
 }
@@ -663,6 +677,7 @@ $("#delSongConfirmBtn").addEventListener("click", async () => {
     try {
         const res = await api(`/songs/${song.id}?userId=${encodeURIComponent(state.user.id)}`, { method: "DELETE" });
         closeDialog(delSongDlg);
+        state.localIds.delete(song.id);
         removeSongLocally(song.id);
         adminState.songs = adminState.songs.filter((s) => s.id !== song.id);
         if (state.route.name === "admin") {
@@ -748,8 +763,19 @@ function openTrackMenu(songId, anchor, { playlistId } = {}) {
         { icon: "fa-download", label: "Download audio", onSelect: () => downloadSong(song) },
         { icon: "fa-link", label: "Copy audio link", onSelect: async () => toast((await copyText(song.src)) ? "Audio link copied" : "Couldn't copy link") }
     );
-    if (canDeleteSong(song)) {
-        items.push("sep", { icon: "fa-trash-can", label: "Delete song (Admin)", danger: true, onSelect: () => openDeleteSongDialog(song) });
+    if (canEditPublicSong(song) || canDeleteSong(song)) {
+        items.push("sep");
+        if (canEditPublicSong(song)) {
+            items.push({ icon: "fa-pen", label: "Edit song details (Admin)", onSelect: () => openEditSongDialog(song) });
+        }
+        if (canDeleteSong(song)) {
+            items.push({
+                icon: "fa-trash-can",
+                label: song.isPrivate ? "Delete private song" : "Delete song (Admin)",
+                danger: true,
+                onSelect: () => openDeleteSongDialog(song)
+            });
+        }
     }
 
     const row = anchor instanceof Element ? anchor.closest(".row") : null;
@@ -852,9 +878,10 @@ function songStatusTagHTML(song) {
     return "";
 }
 
-function rowHTML(song, i, { showLike = true } = {}) {
+function rowHTML(song, i, { showLike = true, allowPrivateDelete = false } = {}) {
     const liked = state.liked.has(song.id);
     const current = P.currentId === song.id;
+    const showDelBtn = allowPrivateDelete && canDeletePrivateSong(song);
     return `<div class="row ${current ? "is-current" : ""}" data-id="${song.id}" role="button" tabindex="0" aria-label="Play ${esc(song.title)} by ${esc(song.artist)}">
         <div class="c-num"><span class="num">${i + 1}</span><i class="fa-solid fa-play"></i><i class="fa-solid fa-pause"></i><i class="fa-solid fa-volume-high"></i></div>
         <div class="c-title">
@@ -867,16 +894,20 @@ function rowHTML(song, i, { showLike = true } = {}) {
         <div class="c-album">${esc(song.album) || "—"}</div>
         <div class="c-like">${showLike ? `<button class="icon-btn sm like-btn ${liked ? "is-on" : ""}" data-act="like" aria-label="${liked ? "Remove from" : "Add to"} Liked songs" aria-pressed="${liked}"><i class="fa-${liked ? "solid" : "regular"} fa-heart"></i></button>` : ""}</div>
         <div class="c-dur">${esc(song.duration) || "–:––"}</div>
-        <div class="c-more"><button class="icon-btn sm" data-act="track-menu" aria-label="More options for ${esc(song.title)}" aria-haspopup="menu"><i class="fa-solid fa-ellipsis"></i></button></div>
+        <div class="c-more">
+            ${showDelBtn ? `<button class="icon-btn sm del-own-btn" data-act="delete-song" title="Delete private song" aria-label="Delete ${esc(song.title)}"><i class="fa-regular fa-trash-can"></i></button>` : ""}
+            <button class="icon-btn sm" data-act="track-menu" aria-label="More options for ${esc(song.title)}" aria-haspopup="menu"><i class="fa-solid fa-ellipsis"></i></button>
+        </div>
     </div>`;
 }
 
-function tracklistHTML(ids) {
-    return `<div class="tracklist" role="list">
+function tracklistHTML(ids, { allowPrivateDelete = false } = {}) {
+    const hasDel = allowPrivateDelete && ids.some((id) => canDeletePrivateSong(state.songs.get(id)));
+    return `<div class="tracklist ${hasDel ? "has-del" : ""}" role="list">
         <div class="tl-head" aria-hidden="true">
             <span class="c-num">#</span><span>Title</span><span class="c-album">Album</span><span></span><span class="c-dur"><i class="fa-regular fa-clock"></i></span><span></span>
         </div>
-        ${ids.map((id, i) => rowHTML(state.songs.get(id), i, { showLike: isLoggedIn() })).join("")}
+        ${ids.map((id, i) => rowHTML(state.songs.get(id), i, { showLike: isLoggedIn(), allowPrivateDelete: hasDel })).join("")}
     </div>`;
 }
 
@@ -1222,7 +1253,7 @@ function listHTML(view) {
             </div>
         </header>
         ${actions}
-        ${count ? tracklistHTML(view.ids) : view.empty}`;
+        ${count ? tracklistHTML(view.ids, { allowPrivateDelete: view.key === "uploads" }) : view.empty}`;
 }
 
 /* ---- Admin Hub ------------------------------------------------------------- */
@@ -1327,6 +1358,7 @@ function adminSongActionsHTML(s) {
         return `<span class="admin-badge protected" title="Private vault songs are protected"><i class="fa-solid fa-lock"></i> Protected</span>`;
     }
     const buttons = [];
+    buttons.push(`<button type="button" class="admin-act-btn" data-admin-edit="${esc(s.id)}" title="Edit song details"><i class="fa-solid fa-pen"></i> Edit</button>`);
     if (s.verificationStatus === "pending" || s.verificationStatus === "rejected") {
         buttons.push(`<button type="button" class="admin-act-btn approve" data-admin-verify="${esc(s.id)}" title="Verify and publish to everyone"><i class="fa-solid fa-check"></i> Verify</button>`);
     }
@@ -2413,7 +2445,15 @@ $("#sleepBtn").addEventListener("click", (e) => {
 const songDlg = $("#songDialog");
 const AUDIO_RE = /\.(mp3|wav|ogg|m4a|flac|aac|webm)$/i;
 const MAX_BYTES = 50 * 1024 * 1024;
-const songForm = { audio: null, cover: null, duration: "" };
+const songForm = {
+    mode: "create",
+    editingSongId: null,
+    originalCover: "",
+    removeCover: false,
+    audio: null,
+    cover: null,
+    duration: ""
+};
 
 function setPreview(img, file, fallback) {
     if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
@@ -2428,7 +2468,15 @@ function setPreview(img, file, fallback) {
 
 function openSongDialog({ file = null } = {}) {
     if (!requireLogin("Log in to upload songs")) return;
-    Object.assign(songForm, { audio: null, cover: null, duration: "" });
+    Object.assign(songForm, {
+        mode: "create",
+        editingSongId: null,
+        originalCover: "",
+        removeCover: false,
+        audio: null,
+        cover: null,
+        duration: ""
+    });
 
     $("#songDialogTitle").textContent = "Upload a song";
     $("#songSubmit").textContent = "Upload";
@@ -2439,7 +2487,13 @@ function openSongDialog({ file = null } = {}) {
     $("#audioHint").textContent = "or drag it here · MP3, WAV, FLAC, M4A, OGG · max 50 MB";
     $("#songTitle").value = "";
     $("#songArtist").value = state.user.name || "";
+    $("#songArtistReq").hidden = true;
     $("#songAlbum").value = "";
+    $("#songDuration").value = "";
+    $("#songDurationField").hidden = true;
+    $("#adminSongStatusField").hidden = true;
+    $("#removeCoverBtn").hidden = true;
+
     const canPublish = !!(state.user.isAdmin || state.user.isArtist);
     $("#visibilityField").hidden = !canPublish;
     $("#publicVisibilityHint").textContent = state.user.isAdmin
@@ -2453,6 +2507,46 @@ function openSongDialog({ file = null } = {}) {
     openDialog(songDlg);
     if (file) setAudioFile(file);
     $("#audioDrop").focus();
+}
+
+function openEditSongDialog(song) {
+    if (!state.user?.isAdmin) return toast("Access restricted to administrators", { type: "error" });
+    if (!song) return;
+    if (song.isPrivate) return toast("Private vault songs cannot be edited by administrators", { type: "error" });
+
+    Object.assign(songForm, {
+        mode: "edit",
+        editingSongId: song.id,
+        originalCover: song.cover || "",
+        removeCover: false,
+        audio: null,
+        cover: null,
+        duration: song.duration || ""
+    });
+
+    $("#songDialogTitle").textContent = "Edit public song";
+    $("#songSubmit").textContent = "Save changes";
+    $("#songSubmit").disabled = false;
+    $("#audioDrop").hidden = false;
+    $("#audioDrop").classList.remove("has-file", "is-over");
+    $("#audioName").textContent = "Replace audio file (optional)";
+    $("#audioHint").textContent = "Leave unchanged to keep current audio · max 50 MB";
+    $("#songTitle").value = song.title || "";
+    $("#songArtist").value = song.artist || "";
+    $("#songArtistReq").hidden = false;
+    $("#songAlbum").value = song.album || "";
+    $("#songDuration").value = song.duration || "";
+    $("#songDurationField").hidden = false;
+    $("#visibilityField").hidden = true;
+    $("#adminSongStatusField").hidden = false;
+    $("#songVerifyStatus").value = song.verificationStatus || "approved";
+    $("#removeCoverBtn").hidden = !song.cover;
+    $("#uploadProgress").hidden = true;
+    $("#songError").textContent = "";
+    setPreview($("#coverPreview"), null, song.cover || DEFAULT_COVER);
+
+    openDialog(songDlg);
+    $("#songTitle").focus();
 }
 
 function setAudioFile(file) {
@@ -2485,7 +2579,10 @@ function setAudioFile(file) {
     const probe = new Audio();
     probe.preload = "metadata";
     probe.onloadedmetadata = () => {
-        if (Number.isFinite(probe.duration)) songForm.duration = fmtTime(probe.duration);
+        if (Number.isFinite(probe.duration)) {
+            songForm.duration = fmtTime(probe.duration);
+            if (songForm.mode === "edit") $("#songDuration").value = songForm.duration;
+        }
         URL.revokeObjectURL(url);
     };
     probe.onerror = () => URL.revokeObjectURL(url);
@@ -2519,7 +2616,15 @@ $("#coverInput").addEventListener("change", (e) => {
     if (!f.type.startsWith("image/") || f.type === "image/svg+xml") return ($("#songError").textContent = "Choose a JPG, PNG, WEBP or GIF image.");
     if (f.size > MAX_BYTES) return ($("#songError").textContent = "That image is over 50 MB.");
     songForm.cover = f;
+    songForm.removeCover = false;
+    $("#removeCoverBtn").hidden = false;
     setPreview($("#coverPreview"), f);
+});
+$("#removeCoverBtn").addEventListener("click", () => {
+    songForm.cover = null;
+    songForm.removeCover = true;
+    $("#removeCoverBtn").hidden = true;
+    setPreview($("#coverPreview"), null, DEFAULT_COVER);
 });
 
 $("#songForm").addEventListener("submit", async (e) => {
@@ -2527,6 +2632,72 @@ $("#songForm").addEventListener("submit", async (e) => {
     const err = $("#songError");
     err.textContent = "";
     const title = $("#songTitle").value.trim();
+    const artistVal = $("#songArtist").value.trim();
+
+    if (songForm.mode === "edit") {
+        if (!title) {
+            $("#songTitle").focus();
+            return (err.textContent = "Give the song a title.");
+        }
+        if (!artistVal) {
+            $("#songArtist").focus();
+            return (err.textContent = "Enter the artist name.");
+        }
+
+        const fd = new FormData();
+        fd.append("userId", state.user.id);
+        fd.append("title", title);
+        fd.append("artist", artistVal);
+        fd.append("album", $("#songAlbum").value.trim());
+        fd.append("duration", $("#songDuration").value.trim());
+        fd.append("verificationStatus", $("#songVerifyStatus").value);
+        if (songForm.removeCover && !songForm.cover) fd.append("removeCover", "true");
+        if (songForm.audio) fd.append("audio", songForm.audio);
+        if (songForm.cover) fd.append("cover", songForm.cover);
+
+        const submit = $("#songSubmit");
+        const bar = $("#uploadProgress");
+        submit.disabled = true;
+        submit.textContent = "Saving…";
+        bar.hidden = false;
+        const fill = bar.firstElementChild;
+        fill.style.width = "0%";
+
+        try {
+            const res = await apiUpload(
+                "PATCH",
+                `/admin/songs/${encodeURIComponent(songForm.editingSongId)}?userId=${encodeURIComponent(state.user.id)}`,
+                fd,
+                (p) => (fill.style.width = `${Math.round(p * 100)}%`)
+            );
+            const updatedRaw = res?.song;
+            if (updatedRaw) {
+                adminState.songs = adminState.songs.map((item) => (item.id === updatedRaw.id ? updatedRaw : item));
+                const mapped = mapSong(updatedRaw);
+                state.songs.set(mapped.id, mapped);
+                if (!mapped.isPrivate && mapped.verificationStatus === "approved" && !state.catalog.includes(mapped.id)) {
+                    state.catalog.unshift(mapped.id);
+                }
+                if (P.currentId === mapped.id) {
+                    if (res.audioChanged) loadSong(mapped.id, !audio.paused);
+                    else syncNowPlaying();
+                }
+            }
+            closeDialog(songDlg);
+            renderSidebar();
+            renderView({ keepScroll: true });
+            if (state.route.name === "admin") loadAdminStats();
+            toast(res?.message || `"${title}" updated`);
+        } catch (ex) {
+            err.textContent = ex.message;
+        } finally {
+            submit.disabled = false;
+            submit.textContent = "Save changes";
+            bar.hidden = true;
+        }
+        return;
+    }
+
     if (!songForm.audio) return (err.textContent = "Choose an audio file first.");
     if (!title) {
         $("#songTitle").focus();
@@ -2535,7 +2706,7 @@ $("#songForm").addEventListener("submit", async (e) => {
 
     const canPublish = !!(state.user.isAdmin || state.user.isArtist);
     const isPublic = canPublish && $('#songDialog input[name="visibility"]:checked').value === "public";
-    const artist = $("#songArtist").value.trim() || (isPublic ? (state.user.name || "Sohify Artist") : "Unknown Artist");
+    const artist = artistVal || (isPublic ? (state.user.name || "Sohify Artist") : "Unknown Artist");
 
     const fd = new FormData();
     fd.append("userId", state.user.id);
@@ -2559,6 +2730,7 @@ $("#songForm").addEventListener("submit", async (e) => {
         const raw = await apiUpload("POST", "/songs", fd, (p) => (fill.style.width = `${Math.round(p * 100)}%`));
         const song = mapSong(raw);
         state.songs.set(song.id, song);
+        if (song.isPrivate) state.localIds.add(song.id);
         state.catalog.unshift(song.id);
         adminState.loaded = false;
         closeDialog(songDlg);
@@ -3011,6 +3183,11 @@ contentEl.addEventListener("click", (e) => {
     }
     const adminPreview = e.target.closest("[data-admin-preview]");
     if (adminPreview) return previewAdminSong(adminPreview.dataset.adminPreview);
+    const adminEdit = e.target.closest("[data-admin-edit]");
+    if (adminEdit) {
+        const s = adminState.songs.find((item) => item.id === adminEdit.dataset.adminEdit);
+        return openEditSongDialog(s ? mapSong(s) : null);
+    }
     const adminVerify = e.target.closest("[data-admin-verify]");
     if (adminVerify) return verifyAdminSong(adminVerify.dataset.adminVerify, "approve", "", adminVerify);
     const adminReject = e.target.closest("[data-admin-reject]");
@@ -3044,6 +3221,7 @@ contentEl.addEventListener("click", (e) => {
         const row = act.closest(".row");
         const pl = currentView?.playlist;
         if (action === "like" && row) return toggleLike(row.dataset.id);
+        if (action === "delete-song" && row) return openDeleteSongDialog(state.songs.get(row.dataset.id));
         if (action === "track-menu" && row) return openTrackMenu(row.dataset.id, act, { playlistId: pl?.id });
         if (action === "play-all") {
             if (P.contextKey === currentView.key && P.currentId) return togglePlay();

@@ -216,11 +216,14 @@
             </div>
 
             <div class="song-form-grid">
-                <button type="button" class="cover-pick" id="coverPick" aria-label="Choose cover image">
-                    <img id="coverPreview" alt="">
-                    <span><i class="fa-solid fa-image"></i> Cover</span>
-                </button>
-                <input type="file" id="coverInput" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+                <div class="cover-col">
+                    <button type="button" class="cover-pick" id="coverPick" aria-label="Choose cover image">
+                        <img id="coverPreview" alt="">
+                        <span><i class="fa-solid fa-image"></i> Cover</span>
+                    </button>
+                    <input type="file" id="coverInput" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+                    <button type="button" class="text-link small remove-cover-btn" id="removeCoverBtn" hidden>Remove cover</button>
+                </div>
 
                 <div class="fields">
                     <label class="field">
@@ -228,12 +231,16 @@
                         <input type="text" id="songTitle" maxlength="100" placeholder="Song title" required>
                     </label>
                     <label class="field">
-                        <span>Artist</span>
+                        <span>Artist <em id="songArtistReq" hidden>*</em></span>
                         <input type="text" id="songArtist" maxlength="100" placeholder="Artist name">
                     </label>
                     <label class="field">
                         <span>Album</span>
                         <input type="text" id="songAlbum" maxlength="100" placeholder="Optional">
+                    </label>
+                    <label class="field" id="songDurationField" hidden>
+                        <span>Duration</span>
+                        <input type="text" id="songDuration" maxlength="16" placeholder="e.g. 3:45">
                     </label>
                 </div>
             </div>
@@ -245,6 +252,15 @@
                 <label class="radio-card"><input type="radio" name="visibility" value="public">
                     <span><strong><i class="fa-solid fa-globe"></i> Everyone</strong><small id="publicVisibilityHint">Published to the catalog</small></span></label>
             </fieldset>
+
+            <label class="field" id="adminSongStatusField" hidden>
+                <span>Catalog status</span>
+                <select id="songVerifyStatus">
+                    <option value="approved">Verified (Public catalog)</option>
+                    <option value="pending">Pending review</option>
+                    <option value="rejected">Rejected</option>
+                </select>
+            </label>
 
             <div class="progress" id="uploadProgress" hidden><span></span></div>
             <p class="form-error" id="songError" role="alert"></p>
@@ -415,7 +431,7 @@
                     <span class="tag" id="delSongType">Public catalog</span>
                 </div>
             </div>
-            <p class="confirm-text">Are you sure you want to permanently delete this song? It will be removed from the catalog, storage, and all user playlists.</p>
+            <p class="confirm-text" id="delSongConfirmText">Are you sure you want to permanently delete this song? It will be removed from the catalog, storage, and all user playlists.</p>
         </div>
         <footer class="modal-foot">
             <button type="button" class="btn btn-ghost" data-close>Cancel</button>
