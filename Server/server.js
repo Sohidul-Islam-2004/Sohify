@@ -1010,8 +1010,6 @@ app.post(
             if (priv) {
                 user.localSong.push(song._id);
                 await user.save();
-            } else if (verificationStatus === "approved") {
-                broadcastPublicStats(true).catch(() => {});
             }
 
             res.status(201).json(song);
@@ -1066,9 +1064,6 @@ app.delete("/api/songs/:songId", async (req, res) => {
 
         // 1. Delete from MongoDB
         await song.deleteOne();
-        if (wasApprovedPublic) {
-            broadcastPublicStats(true).catch(() => {});
-        }
 
         // 2. Clean up references in User library & Playlists
         await Promise.all([
@@ -1111,109 +1106,6 @@ app.delete("/api/songs/:songId", async (req, res) => {
         console.error("delete-song error:", err);
         res.status(500).json({ message: err.message || "Failed to delete song." });
     }
-});
-
-/* ============================================================
-   PUBLIC REAL-TIME PLATFORM STATS (REST + SSE)
-   ============================================================ */
-const statsClients = new Set();
-let lastBroadcastSnapshot = "";
-let statsHeartbeatTimer = null;
-
-async function getPublicStats() {
-    const [totalUsers, publicSongs] = await Promise.all([
-        User.countDocuments(),
-        Song.countDocuments(PUBLIC_APPROVED_FILTER)
-    ]);
-    return {
-        totalUsers,
-        publicSongs,
-        updatedAt: new Date().toISOString()
-    };
-}
-
-function sendStatsEvent(res, stats) {
-    res.write(`data: ${JSON.stringify(stats)}\n\n`);
-}
-
-async function broadcastPublicStats(force = false) {
-    if (statsClients.size === 0) return;
-    try {
-        const stats = await getPublicStats();
-        const key = `${stats.totalUsers}:${stats.publicSongs}`;
-        if (!force && key === lastBroadcastSnapshot) return;
-        lastBroadcastSnapshot = key;
-        for (const client of statsClients) {
-            try {
-                sendStatsEvent(client, stats);
-            } catch {
-                statsClients.delete(client);
-            }
-        }
-    } catch (err) {
-        console.error("broadcastPublicStats error:", err.message);
-    }
-}
-
-function ensureStatsHeartbeat() {
-    if (statsHeartbeatTimer) return;
-    statsHeartbeatTimer = setInterval(async () => {
-        if (statsClients.size === 0) {
-            clearInterval(statsHeartbeatTimer);
-            statsHeartbeatTimer = null;
-            return;
-        }
-        await broadcastPublicStats(false);
-        for (const client of statsClients) {
-            try {
-                client.write(`: ping\n\n`);
-            } catch {
-                statsClients.delete(client);
-            }
-        }
-    }, 10000);
-    if (typeof statsHeartbeatTimer.unref === "function") {
-        statsHeartbeatTimer.unref();
-    }
-}
-
-app.get("/api/stats", async (req, res) => {
-    try {
-        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-        const stats = await getPublicStats();
-        res.json(stats);
-    } catch (err) {
-        console.error("public-stats error:", err);
-        res.status(500).json({ message: "Failed to fetch platform stats" });
-    }
-});
-
-app.get("/api/stats/stream", async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-    res.write("retry: 5000\n\n");
-
-    statsClients.add(res);
-    ensureStatsHeartbeat();
-
-    try {
-        const stats = await getPublicStats();
-        lastBroadcastSnapshot = `${stats.totalUsers}:${stats.publicSongs}`;
-        sendStatsEvent(res, stats);
-    } catch (err) {
-        console.error("stats-stream init error:", err.message);
-    }
-
-    req.on("close", () => {
-        statsClients.delete(res);
-        if (statsClients.size === 0 && statsHeartbeatTimer) {
-            clearInterval(statsHeartbeatTimer);
-            statsHeartbeatTimer = null;
-        }
-    });
 });
 
 /* ============================================================
