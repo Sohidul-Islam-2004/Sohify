@@ -8,7 +8,7 @@ const multer = require("multer");
 const dns = require("dns");
 try {
     dns.setServers(["2001:4860:4860::8888", "2001:4860:4860::8844", "8.8.8.8", "1.1.1.1"]);
-} catch { }
+} catch {}
 const { createClient } = require("@supabase/supabase-js");
 require("dotenv").config({ path: __dirname + "/.env" });
 
@@ -92,6 +92,91 @@ mongoose
    ============================================================ */
 const isId = (id) => mongoose.isValidObjectId(id);
 
+const PUBLIC_APPROVED_FILTER = {
+    isPrivate: { $ne: true },
+    verificationStatus: { $nin: ["pending", "rejected"] }
+};
+
+function isSongApprovedPublic(song) {
+    return Boolean(song && !song.isPrivate && song.verificationStatus !== "pending" && song.verificationStatus !== "rejected");
+}
+
+function getUserRole(user) {
+    if (user?.isAdmin) return "admin";
+    if (user?.isArtist) return "artist";
+    return "listener";
+}
+
+function serializeAuthUser(user) {
+    return {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        isAdmin: Boolean(user.isAdmin),
+        isArtist: Boolean(user.isArtist),
+        role: getUserRole(user),
+        accountStatus: user.accountStatus || "active",
+        suspendedUntil: user.suspendedUntil || null,
+        statusReason: user.statusReason || "",
+        avatarUrl: user.avatarUrl || ""
+    };
+}
+
+async function resolveUserAccountRestriction(user) {
+    if (!user) return null;
+    const status = user.accountStatus || "active";
+
+    if (status === "suspended" && user.suspendedUntil) {
+        const untilMs = new Date(user.suspendedUntil).getTime();
+        if (Number.isFinite(untilMs) && untilMs <= Date.now()) {
+            user.accountStatus = "active";
+            user.suspendedUntil = null;
+            user.statusReason = "";
+            user.statusUpdatedAt = new Date();
+            await user.save();
+            return null;
+        }
+    }
+
+    const reason = (user.statusReason || "").trim();
+    if (status === "blocked") {
+        return {
+            restricted: true,
+            accountStatus: "blocked",
+            suspendedUntil: null,
+            statusReason: reason,
+            message: reason
+                ? `Your account has been blocked by an administrator: ${reason}`
+                : "Your account has been blocked by an administrator."
+        };
+    }
+
+    if (status === "suspended") {
+        let untilText = "";
+        if (user.suspendedUntil) {
+            const dt = new Date(user.suspendedUntil);
+            if (!Number.isNaN(dt.getTime())) {
+                untilText = ` until ${dt.toLocaleString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit"
+                })}`;
+            }
+        }
+        return {
+            restricted: true,
+            accountStatus: "suspended",
+            suspendedUntil: user.suspendedUntil || null,
+            statusReason: reason,
+            message: `Your account is suspended${untilText}${reason ? `: ${reason}` : "."}`
+        };
+    }
+
+    return null;
+}
+
 async function getUserOr404(userId, res) {
     if (!isId(userId)) {
         res.status(400).json({ message: "Invalid user id." });
@@ -100,6 +185,17 @@ async function getUserOr404(userId, res) {
     const user = await User.findById(userId);
     if (!user) {
         res.status(404).json({ message: "User not found." });
+        return null;
+    }
+    const restriction = await resolveUserAccountRestriction(user);
+    if (restriction) {
+        res.status(403).json({
+            authError: true,
+            restricted: true,
+            accountStatus: restriction.accountStatus,
+            suspendedUntil: restriction.suspendedUntil,
+            message: restriction.message
+        });
         return null;
     }
     return user;
@@ -240,6 +336,15 @@ app.post("/api/users/send-verification", async (req, res) => {
         // Check if an account already exists
         const existing = await User.findOne({ email: cleanEmail });
         if (existing) {
+            const restriction = await resolveUserAccountRestriction(existing);
+            if (restriction) {
+                return res.status(403).json({
+                    field: "email",
+                    restricted: true,
+                    accountStatus: restriction.accountStatus,
+                    message: restriction.message
+                });
+            }
             return res.status(409).json({ field: "email", message: "An account with this email already exists. Please log in." });
         }
 
@@ -382,6 +487,7 @@ async function handleVerifyAndRegister(req, res) {
         });
 
         await EmailVerification.deleteOne({ _id: pending._id });
+        broadcastPublicStats(true).catch(() => {});
 
         const { token, expiresAt } = signSessionToken(user, true);
         setSessionCookie(res, req, token, true);
@@ -392,13 +498,7 @@ async function handleVerifyAndRegister(req, res) {
             token,
             rememberMe: true,
             expiresAt,
-            data: {
-                id: user._id,
-                name: user.name,
-                email: user.email,
-                isAdmin: user.isAdmin,
-                avatarUrl: user.avatarUrl || ""
-            }
+            data: serializeAuthUser(user)
         });
     } catch (err) {
         console.error("verify-and-register error:", err);
@@ -441,6 +541,17 @@ app.post("/api/users/login", async (req, res) => {
             });
         }
 
+        const restriction = await resolveUserAccountRestriction(user);
+        if (restriction) {
+            clearSessionCookie(res, req);
+            return res.status(403).json({
+                restricted: true,
+                accountStatus: restriction.accountStatus,
+                suspendedUntil: restriction.suspendedUntil,
+                message: restriction.message
+            });
+        }
+
         const remember = rememberMe === true || rememberMe === "true";
         const { token, expiresAt } = signSessionToken(user, remember);
         setSessionCookie(res, req, token, remember);
@@ -450,13 +561,7 @@ app.post("/api/users/login", async (req, res) => {
             token,
             rememberMe: remember,
             expiresAt,
-            data: {
-                id: user._id,
-                name: user.name,
-                email: user.email,
-                isAdmin: user.isAdmin,
-                avatarUrl: user.avatarUrl || ""
-            }
+            data: serializeAuthUser(user)
         });
     } catch (err) {
         res.status(500).json({ message: "Server error." });
@@ -477,6 +582,19 @@ app.get("/api/users/session", async (req, res) => {
             return res.status(401).json({ authenticated: false, message: "Session is no longer valid." });
         }
 
+        const restriction = await resolveUserAccountRestriction(user);
+        if (restriction) {
+            clearSessionCookie(res, req);
+            return res.status(401).json({
+                authenticated: false,
+                authError: true,
+                restricted: true,
+                accountStatus: restriction.accountStatus,
+                suspendedUntil: restriction.suspendedUntil,
+                message: restriction.message
+            });
+        }
+
         if (payload.pwv && payload.pwv !== passwordFingerprint(user.password)) {
             clearSessionCookie(res, req);
             return res.status(401).json({ authenticated: false, message: "Session expired after password update." });
@@ -486,13 +604,7 @@ app.get("/api/users/session", async (req, res) => {
             authenticated: true,
             rememberMe: Boolean(payload.rememberMe),
             expiresAt: Number(payload.exp),
-            data: {
-                id: user._id,
-                name: user.name,
-                email: user.email,
-                isAdmin: user.isAdmin,
-                avatarUrl: user.avatarUrl || ""
-            }
+            data: serializeAuthUser(user)
         });
     } catch (err) {
         res.status(500).json({ authenticated: false, message: "Failed to verify session." });
@@ -522,6 +634,16 @@ app.post("/api/users/forgot-password/send-code", async (req, res) => {
         const user = await User.findOne({ email: cleanEmail });
         if (!user) {
             return res.status(404).json({ field: "email", message: "No Sound Pulse account found with this email address." });
+        }
+
+        const restriction = await resolveUserAccountRestriction(user);
+        if (restriction) {
+            return res.status(403).json({
+                field: "email",
+                restricted: true,
+                accountStatus: restriction.accountStatus,
+                message: restriction.message
+            });
         }
 
         const pending = await PasswordReset.findOne({ email: cleanEmail });
@@ -577,6 +699,15 @@ app.post("/api/users/forgot-password/resend-code", async (req, res) => {
         const user = await User.findOne({ email: cleanEmail });
         if (!user) {
             return res.status(404).json({ message: "No Sound Pulse account found with this email address." });
+        }
+
+        const restriction = await resolveUserAccountRestriction(user);
+        if (restriction) {
+            return res.status(403).json({
+                restricted: true,
+                accountStatus: restriction.accountStatus,
+                message: restriction.message
+            });
         }
 
         const pending = await PasswordReset.findOne({ email: cleanEmail });
@@ -830,8 +961,8 @@ app.get("/api/songs", async (req, res) => {
     try {
         const { userId } = req.query;
         const filter = isId(userId)
-            ? { $or: [{ isPrivate: false }, { isPrivate: { $exists: false } }, { uploadedBy: userId }] }
-            : { isPrivate: { $ne: true } };
+            ? { $or: [PUBLIC_APPROVED_FILTER, { uploadedBy: userId }] }
+            : PUBLIC_APPROVED_FILTER;
 
         const songs = await Song.find(filter).sort({ createdAt: -1 }).lean();
         res.json(songs);
@@ -853,12 +984,13 @@ app.post(
             if (!user) return;
 
             const priv = isPrivate === "true" || isPrivate === true;
-            if (!priv && !user.isAdmin) {
-                return res.status(403).json({ message: "Only admins can publish to the cloud catalog." });
+            if (!priv && !user.isAdmin && !user.isArtist) {
+                return res.status(403).json({ message: "Only artists and administrators can upload audio for everyone." });
             }
 
             const audioUrl = await uploadToSupabase("audio", req.files.audio[0]);
             const coverUrl = req.files.cover ? await uploadToSupabase("covers", req.files.cover[0]) : "";
+            const verificationStatus = priv || user.isAdmin ? "approved" : "pending";
 
             const song = await Song.create({
                 title: title.trim(),
@@ -868,12 +1000,18 @@ app.post(
                 audioUrl,
                 coverUrl,
                 uploadedBy: user._id,
-                isPrivate: priv
+                isPrivate: priv,
+                verificationStatus,
+                rejectionReason: "",
+                reviewedBy: user.isAdmin && !priv ? user._id : null,
+                reviewedAt: user.isAdmin && !priv ? new Date() : null
             });
 
             if (priv) {
                 user.localSong.push(song._id);
                 await user.save();
+            } else if (verificationStatus === "approved") {
+                broadcastPublicStats(true).catch(() => {});
             }
 
             res.status(201).json(song);
@@ -910,6 +1048,11 @@ app.delete("/api/songs/:songId", async (req, res) => {
             return res.status(401).json({ message: "Authentication required to delete a song." });
         }
 
+        const restriction = await resolveUserAccountRestriction(callerUser);
+        if (restriction) {
+            return res.status(403).json({ authError: true, restricted: true, message: restriction.message });
+        }
+
         // Admins cannot delete private vault songs under any circumstances
         if (song.isPrivate) {
             return res.status(403).json({ message: "Admin cannot delete private songs. Private vault songs are protected." });
@@ -919,8 +1062,13 @@ app.delete("/api/songs/:songId", async (req, res) => {
             return res.status(403).json({ message: "Only administrators can delete public catalog songs." });
         }
 
+        const wasApprovedPublic = isSongApprovedPublic(song);
+
         // 1. Delete from MongoDB
         await song.deleteOne();
+        if (wasApprovedPublic) {
+            broadcastPublicStats(true).catch(() => {});
+        }
 
         // 2. Clean up references in User library & Playlists
         await Promise.all([
@@ -966,6 +1114,109 @@ app.delete("/api/songs/:songId", async (req, res) => {
 });
 
 /* ============================================================
+   PUBLIC REAL-TIME PLATFORM STATS (REST + SSE)
+   ============================================================ */
+const statsClients = new Set();
+let lastBroadcastSnapshot = "";
+let statsHeartbeatTimer = null;
+
+async function getPublicStats() {
+    const [totalUsers, publicSongs] = await Promise.all([
+        User.countDocuments(),
+        Song.countDocuments(PUBLIC_APPROVED_FILTER)
+    ]);
+    return {
+        totalUsers,
+        publicSongs,
+        updatedAt: new Date().toISOString()
+    };
+}
+
+function sendStatsEvent(res, stats) {
+    res.write(`data: ${JSON.stringify(stats)}\n\n`);
+}
+
+async function broadcastPublicStats(force = false) {
+    if (statsClients.size === 0) return;
+    try {
+        const stats = await getPublicStats();
+        const key = `${stats.totalUsers}:${stats.publicSongs}`;
+        if (!force && key === lastBroadcastSnapshot) return;
+        lastBroadcastSnapshot = key;
+        for (const client of statsClients) {
+            try {
+                sendStatsEvent(client, stats);
+            } catch {
+                statsClients.delete(client);
+            }
+        }
+    } catch (err) {
+        console.error("broadcastPublicStats error:", err.message);
+    }
+}
+
+function ensureStatsHeartbeat() {
+    if (statsHeartbeatTimer) return;
+    statsHeartbeatTimer = setInterval(async () => {
+        if (statsClients.size === 0) {
+            clearInterval(statsHeartbeatTimer);
+            statsHeartbeatTimer = null;
+            return;
+        }
+        await broadcastPublicStats(false);
+        for (const client of statsClients) {
+            try {
+                client.write(`: ping\n\n`);
+            } catch {
+                statsClients.delete(client);
+            }
+        }
+    }, 10000);
+    if (typeof statsHeartbeatTimer.unref === "function") {
+        statsHeartbeatTimer.unref();
+    }
+}
+
+app.get("/api/stats", async (req, res) => {
+    try {
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+        const stats = await getPublicStats();
+        res.json(stats);
+    } catch (err) {
+        console.error("public-stats error:", err);
+        res.status(500).json({ message: "Failed to fetch platform stats" });
+    }
+});
+
+app.get("/api/stats/stream", async (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+    res.write("retry: 5000\n\n");
+
+    statsClients.add(res);
+    ensureStatsHeartbeat();
+
+    try {
+        const stats = await getPublicStats();
+        lastBroadcastSnapshot = `${stats.totalUsers}:${stats.publicSongs}`;
+        sendStatsEvent(res, stats);
+    } catch (err) {
+        console.error("stats-stream init error:", err.message);
+    }
+
+    req.on("close", () => {
+        statsClients.delete(res);
+        if (statsClients.size === 0 && statsHeartbeatTimer) {
+            clearInterval(statsHeartbeatTimer);
+            statsHeartbeatTimer = null;
+        }
+    });
+});
+
+/* ============================================================
    ADMIN DASHBOARD & PLATFORM MANAGEMENT
    ============================================================ */
 
@@ -983,6 +1234,11 @@ async function getAdminUserOr403(req, res) {
         res.status(401).json({ message: "Authentication required." });
         return null;
     }
+    const restriction = await resolveUserAccountRestriction(user);
+    if (restriction) {
+        res.status(403).json({ authError: true, restricted: true, message: restriction.message });
+        return null;
+    }
     if (!user.isAdmin) {
         res.status(403).json({ message: "Access restricted to administrators." });
         return null;
@@ -990,18 +1246,92 @@ async function getAdminUserOr403(req, res) {
     return user;
 }
 
+function serializeAdminUser(u) {
+    return {
+        id: String(u._id),
+        name: u.name,
+        email: u.email,
+        isAdmin: Boolean(u.isAdmin),
+        isArtist: Boolean(u.isArtist),
+        role: getUserRole(u),
+        isEmailVerified: Boolean(u.isEmailVerified),
+        accountStatus: u.accountStatus || "active",
+        statusReason: u.statusReason || "",
+        suspendedUntil: u.suspendedUntil || null,
+        statusUpdatedAt: u.statusUpdatedAt || null,
+        avatarUrl: u.avatarUrl || "",
+        createdAt: u.createdAt
+    };
+}
+
+function serializeAdminSong(s) {
+    return {
+        id: String(s._id),
+        title: s.title,
+        artist: s.artist,
+        album: s.album || "Sound Pulse",
+        duration: s.duration || "--:--",
+        audioUrl: s.audioUrl,
+        coverUrl: s.coverUrl,
+        isPrivate: Boolean(s.isPrivate),
+        verificationStatus: s.isPrivate ? "approved" : (s.verificationStatus || "approved"),
+        rejectionReason: s.rejectionReason || "",
+        reviewedAt: s.reviewedAt || null,
+        createdAt: s.createdAt,
+        reviewedBy: s.reviewedBy
+            ? {
+                  id: String(s.reviewedBy._id || s.reviewedBy),
+                  name: s.reviewedBy.name || "",
+                  email: s.reviewedBy.email || ""
+              }
+            : null,
+        uploadedBy: s.uploadedBy
+            ? {
+                  id: String(s.uploadedBy._id),
+                  name: s.uploadedBy.name,
+                  email: s.uploadedBy.email,
+                  isAdmin: Boolean(s.uploadedBy.isAdmin),
+                  isArtist: Boolean(s.uploadedBy.isArtist)
+              }
+            : null
+    };
+}
+
 app.get("/api/admin/stats", async (req, res) => {
     try {
         const admin = await getAdminUserOr403(req, res);
         if (!admin) return;
 
-        const [totalSongs, publicSongs, privateSongs, totalUsers, adminUsers, regularUsers] = await Promise.all([
+        // Clean up any expired temporary suspensions before counting
+        await User.updateMany(
+            { accountStatus: "suspended", suspendedUntil: { $ne: null, $lte: new Date() } },
+            { $set: { accountStatus: "active", suspendedUntil: null, statusReason: "", statusUpdatedAt: new Date() } }
+        );
+
+        const [
+            totalSongs,
+            publicSongs,
+            pendingSongs,
+            rejectedSongs,
+            privateSongs,
+            totalUsers,
+            adminUsers,
+            artistUsers,
+            regularUsers,
+            suspendedUsers,
+            blockedUsers
+        ] = await Promise.all([
             Song.countDocuments(),
-            Song.countDocuments({ isPrivate: { $ne: true } }),
+            Song.countDocuments(PUBLIC_APPROVED_FILTER),
+            Song.countDocuments({ isPrivate: { $ne: true }, verificationStatus: "pending" }),
+            Song.countDocuments({ isPrivate: { $ne: true }, verificationStatus: "rejected" }),
             Song.countDocuments({ isPrivate: true }),
             User.countDocuments(),
             User.countDocuments({ isAdmin: true }),
-            User.countDocuments({ isAdmin: { $ne: true } })
+            User.countDocuments({ isAdmin: { $ne: true }, isArtist: true }),
+            User.countDocuments({ isAdmin: { $ne: true }, isArtist: { $ne: true } }),
+            User.countDocuments({ accountStatus: "suspended" }),
+            User.countDocuments({ accountStatus: "blocked" })
         ]);
 
         res.json({
@@ -1009,10 +1339,15 @@ app.get("/api/admin/stats", async (req, res) => {
             stats: {
                 totalSongs,
                 publicSongs,
+                pendingSongs,
+                rejectedSongs,
                 privateSongs,
                 totalUsers,
                 adminUsers,
-                regularUsers
+                artistUsers,
+                regularUsers,
+                suspendedUsers,
+                blockedUsers
             }
         });
     } catch (err) {
@@ -1027,32 +1362,15 @@ app.get("/api/admin/songs", async (req, res) => {
         if (!admin) return;
 
         const songs = await Song.find()
-            .populate("uploadedBy", "name email isAdmin")
+            .populate("uploadedBy", "name email isAdmin isArtist")
+            .populate("reviewedBy", "name email")
             .sort({ createdAt: -1 })
             .lean();
 
         res.json({
             success: true,
             count: songs.length,
-            songs: songs.map((s) => ({
-                id: String(s._id),
-                title: s.title,
-                artist: s.artist,
-                album: s.album || "Sound Pulse",
-                duration: s.duration || "--:--",
-                audioUrl: s.audioUrl,
-                coverUrl: s.coverUrl,
-                isPrivate: Boolean(s.isPrivate),
-                createdAt: s.createdAt,
-                uploadedBy: s.uploadedBy
-                    ? {
-                        id: String(s.uploadedBy._id),
-                        name: s.uploadedBy.name,
-                        email: s.uploadedBy.email,
-                        isAdmin: Boolean(s.uploadedBy.isAdmin)
-                    }
-                    : null
-            }))
+            songs: songs.map(serializeAdminSong)
         });
     } catch (err) {
         console.error("admin-songs error:", err);
@@ -1065,27 +1383,189 @@ app.get("/api/admin/users", async (req, res) => {
         const admin = await getAdminUserOr403(req, res);
         if (!admin) return;
 
+        await User.updateMany(
+            { accountStatus: "suspended", suspendedUntil: { $ne: null, $lte: new Date() } },
+            { $set: { accountStatus: "active", suspendedUntil: null, statusReason: "", statusUpdatedAt: new Date() } }
+        );
+
         const users = await User.find()
-            .select("name email isAdmin isEmailVerified avatarUrl createdAt")
+            .select("name email isAdmin isArtist isEmailVerified accountStatus statusReason suspendedUntil statusUpdatedAt avatarUrl createdAt")
             .sort({ createdAt: -1 })
             .lean();
 
         res.json({
             success: true,
             count: users.length,
-            users: users.map((u) => ({
-                id: String(u._id),
-                name: u.name,
-                email: u.email,
-                isAdmin: Boolean(u.isAdmin),
-                isEmailVerified: Boolean(u.isEmailVerified),
-                avatarUrl: u.avatarUrl || "",
-                createdAt: u.createdAt
-            }))
+            users: users.map(serializeAdminUser)
         });
     } catch (err) {
         console.error("admin-users error:", err);
         res.status(500).json({ message: "Failed to fetch users list" });
+    }
+});
+
+app.patch("/api/admin/users/:targetUserId/role", async (req, res) => {
+    try {
+        const admin = await getAdminUserOr403(req, res);
+        if (!admin) return;
+
+        const { targetUserId } = req.params;
+        if (!isId(targetUserId)) {
+            return res.status(400).json({ message: "Invalid user id." });
+        }
+
+        const target = await User.findById(targetUserId);
+        if (!target) {
+            return res.status(404).json({ message: "User not found." });
+        }
+        if (String(target._id) === String(admin._id) || target.isAdmin) {
+            return res.status(403).json({ message: "Administrator roles cannot be changed here." });
+        }
+
+        const makeArtist =
+            req.body?.isArtist !== undefined
+                ? Boolean(req.body.isArtist)
+                : String(req.body?.role || "").toLowerCase() === "artist";
+
+        target.isArtist = makeArtist;
+        await target.save();
+
+        res.json({
+            success: true,
+            user: serializeAdminUser(target),
+            message: makeArtist
+                ? `${target.name} is now an Artist and can submit public audio for review.`
+                : `${target.name} was changed back to a Listener.`
+        });
+    } catch (err) {
+        console.error("admin-user-role error:", err);
+        res.status(500).json({ message: "Failed to update user role." });
+    }
+});
+
+app.patch("/api/admin/users/:targetUserId/status", async (req, res) => {
+    try {
+        const admin = await getAdminUserOr403(req, res);
+        if (!admin) return;
+
+        const { targetUserId } = req.params;
+        if (!isId(targetUserId)) {
+            return res.status(400).json({ message: "Invalid user id." });
+        }
+
+        const target = await User.findById(targetUserId);
+        if (!target) {
+            return res.status(404).json({ message: "User not found." });
+        }
+        if (String(target._id) === String(admin._id)) {
+            return res.status(400).json({ message: "You cannot block or suspend your own admin account." });
+        }
+        if (target.isAdmin) {
+            return res.status(403).json({ message: "Administrators cannot be blocked or suspended." });
+        }
+
+        const nextStatus = String(req.body?.status || "").toLowerCase().trim();
+        if (!["active", "suspended", "blocked"].includes(nextStatus)) {
+            return res.status(400).json({ message: "Invalid status. Expected active, suspended, or blocked." });
+        }
+
+        const cleanReason = String(req.body?.reason || "").trim().slice(0, 300);
+
+        if (nextStatus === "active") {
+            target.accountStatus = "active";
+            target.statusReason = "";
+            target.suspendedUntil = null;
+        } else if (nextStatus === "blocked") {
+            target.accountStatus = "blocked";
+            target.statusReason = cleanReason;
+            target.suspendedUntil = null;
+        } else {
+            const rawHours = req.body?.durationHours;
+            const hours = rawHours !== null && rawHours !== undefined && rawHours !== "" ? Number(rawHours) : null;
+            if (hours !== null && (!Number.isFinite(hours) || hours <= 0)) {
+                return res.status(400).json({ message: "Invalid suspension duration." });
+            }
+            target.accountStatus = "suspended";
+            target.statusReason = cleanReason;
+            target.suspendedUntil = hours ? new Date(Date.now() + hours * 3600 * 1000) : null;
+        }
+
+        target.statusUpdatedAt = new Date();
+        await target.save();
+
+        const actionLabel =
+            nextStatus === "active"
+                ? `${target.name}'s account is active again.`
+                : nextStatus === "blocked"
+                ? `${target.name} has been blocked.`
+                : `${target.name} has been suspended.`;
+
+        res.json({
+            success: true,
+            user: serializeAdminUser(target),
+            message: actionLabel
+        });
+    } catch (err) {
+        console.error("admin-user-status error:", err);
+        res.status(500).json({ message: "Failed to update user account status." });
+    }
+});
+
+app.patch("/api/admin/songs/:songId/verify", async (req, res) => {
+    try {
+        const admin = await getAdminUserOr403(req, res);
+        if (!admin) return;
+
+        const { songId } = req.params;
+        if (!isId(songId)) {
+            return res.status(400).json({ message: "Invalid song id." });
+        }
+
+        const song = await Song.findById(songId);
+        if (!song) {
+            return res.status(404).json({ message: "Song not found." });
+        }
+        if (song.isPrivate) {
+            return res.status(400).json({ message: "Private vault songs do not require verification." });
+        }
+
+        const rawDecision = String(req.body?.action || req.body?.status || "").toLowerCase().trim();
+        let nextStatus = null;
+        if (rawDecision === "approve" || rawDecision === "approved" || rawDecision === "verify") {
+            nextStatus = "approved";
+        } else if (rawDecision === "reject" || rawDecision === "rejected") {
+            nextStatus = "rejected";
+        }
+
+        if (!nextStatus) {
+            return res.status(400).json({ message: "Invalid verification action. Use approve or reject." });
+        }
+
+        const wasApproved = isSongApprovedPublic(song);
+        song.verificationStatus = nextStatus;
+        song.rejectionReason = nextStatus === "approved" ? "" : String(req.body?.reason || "").trim().slice(0, 300);
+        song.reviewedBy = admin._id;
+        song.reviewedAt = new Date();
+        await song.save();
+
+        await song.populate("uploadedBy", "name email isAdmin isArtist");
+        await song.populate("reviewedBy", "name email");
+
+        if (wasApproved !== isSongApprovedPublic(song)) {
+            broadcastPublicStats(true).catch(() => {});
+        }
+
+        res.json({
+            success: true,
+            song: serializeAdminSong(song),
+            message:
+                nextStatus === "approved"
+                    ? `"${song.title}" verified and published to the public catalog.`
+                    : `"${song.title}" was rejected and kept off the public catalog.`
+        });
+    } catch (err) {
+        console.error("admin-song-verify error:", err);
+        res.status(500).json({ message: "Failed to verify song." });
     }
 });
 
@@ -1110,8 +1590,13 @@ app.get("/api/users/:userId/library", async (req, res) => {
     try {
         if (!isId(req.params.userId)) return res.status(400).json({ message: "Invalid user id." });
 
-        const user = await User.findById(req.params.userId).populate("playlists").lean();
+        const user = await User.findById(req.params.userId).populate("playlists");
         if (!user) return res.status(404).json({ message: "User not found" });
+
+        const restriction = await resolveUserAccountRestriction(user);
+        if (restriction) {
+            return res.status(403).json({ authError: true, restricted: true, message: restriction.message });
+        }
 
         res.json({
             avatarUrl: user.avatarUrl || "",
@@ -1170,14 +1655,28 @@ app.post("/api/users/:userId/recent", async (req, res) => {
     }
 });
 
-// GET Shared Playlist (Populates tracks, including private ones)
+// GET Shared Playlist (Populates tracks, including private ones; filters unverified pending/rejected tracks for non-owners)
 app.get("/api/playlists/:playlistId", async (req, res) => {
     try {
         if (!isId(req.params.playlistId)) return res.status(400).json({ message: "Invalid id." });
         const playlist = await Playlist.findById(req.params.playlistId)
             .populate("songs")
-            .populate("user", "name avatarUrl");
+            .populate("user", "name avatarUrl")
+            .lean();
         if (!playlist) return res.status(404).json({ message: "Playlist not found." });
+
+        const token = getRequestToken(req);
+        const payload = verifySessionToken(token);
+        const viewerId = payload && isId(payload.sub) ? String(payload.sub) : String(req.query.userId || "");
+
+        playlist.songs = (playlist.songs || []).filter((s) => {
+            if (!s) return false;
+            if (s.verificationStatus === "pending" || s.verificationStatus === "rejected") {
+                return viewerId && String(s.uploadedBy || "") === viewerId;
+            }
+            return true;
+        });
+
         res.json(playlist);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -1208,6 +1707,9 @@ app.delete("/api/playlists/:playlistId", async (req, res) => {
         const { userId } = req.query;
         if (!isId(playlistId) || !isId(userId)) return res.status(400).json({ message: "Invalid id." });
 
+        const user = await getUserOr404(userId, res);
+        if (!user) return;
+
         const playlist = await Playlist.findById(playlistId);
         if (!playlist) return res.status(404).json({ message: "Playlist not found." });
         if (playlist.user.toString() !== userId) return res.status(403).json({ message: "Not your playlist." });
@@ -1226,6 +1728,9 @@ app.put("/api/playlists/:playlistId", upload.single("cover"), async (req, res) =
         const { userId, name, description, isPrivate } = req.body;
 
         if (!isId(playlistId) || !isId(userId)) return res.status(400).json({ message: "Invalid id." });
+
+        const user = await getUserOr404(userId, res);
+        if (!user) return;
 
         const playlist = await Playlist.findById(playlistId);
         if (!playlist) return res.status(404).json({ message: "Playlist not found." });
@@ -1252,6 +1757,9 @@ app.put("/api/playlists/:playlistId/toggle-song", async (req, res) => {
         if (!isId(req.params.playlistId) || !isId(songId) || !isId(userId)) {
             return res.status(400).json({ message: "Invalid id." });
         }
+
+        const user = await getUserOr404(userId, res);
+        if (!user) return;
 
         const playlist = await Playlist.findById(req.params.playlistId);
         if (!playlist) return res.status(404).json({ message: "Playlist not found." });

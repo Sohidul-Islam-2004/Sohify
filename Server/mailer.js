@@ -170,7 +170,11 @@ function getHttpMailConfig(isReset = false) {
 
     return {
         webhookUrl,
-        webhookSecret: (process.env.EMAIL_WEBHOOK_SECRET || "").trim(),
+        webhookSecret: (
+            (isReset ? process.env.RESET_EMAIL_WEBHOOK_SECRET : "") ||
+            process.env.EMAIL_WEBHOOK_SECRET ||
+            ""
+        ).trim(),
         brevoKey,
         brevoSender: senderEmail,
         resendKey,
