@@ -80,6 +80,22 @@ async function uploadToSupabase(folder, file) {
     return supabase.storage.from(SUPABASE_BUCKET).getPublicUrl(filePath).data.publicUrl;
 }
 
+async function deleteSupabaseStorageFile(fileUrl) {
+    if (!fileUrl || typeof fileUrl !== "string") return;
+    try {
+        const marker = `/${SUPABASE_BUCKET}/`;
+        const idx = fileUrl.indexOf(marker);
+        if (idx !== -1) {
+            const storagePath = decodeURIComponent(fileUrl.slice(idx + marker.length));
+            if (storagePath) {
+                await supabase.storage.from(SUPABASE_BUCKET).remove([storagePath]);
+            }
+        }
+    } catch (storageErr) {
+        console.warn("Could not remove file from Supabase storage:", storageErr.message);
+    }
+}
+
 mongoose
     .connect(DB_URL)
     .then(() => console.log("✅ MongoDB connected"))
@@ -1053,12 +1069,16 @@ app.delete("/api/songs/:songId", async (req, res) => {
             return res.status(403).json({ authError: true, restricted: true, message: restriction.message });
         }
 
-        // Admins cannot delete private vault songs under any circumstances
-        if (song.isPrivate) {
-            return res.status(403).json({ message: "Admin cannot delete private songs. Private vault songs are protected." });
-        }
+        const isOwner =
+            String(song.uploadedBy || "") === String(callerUser._id) ||
+            (Array.isArray(callerUser.localSong) && callerUser.localSong.some((id) => String(id) === String(song._id)));
 
-        if (!callerUser.isAdmin) {
+        // Private vault songs may be deleted by their owner, never by another user or admin
+        if (song.isPrivate) {
+            if (!isOwner) {
+                return res.status(403).json({ message: "Private vault songs can only be deleted by their owner." });
+            }
+        } else if (!callerUser.isAdmin) {
             return res.status(403).json({ message: "Only administrators can delete public catalog songs." });
         }
 
@@ -1083,22 +1103,6 @@ app.delete("/api/songs/:songId", async (req, res) => {
         ]);
 
         // 3. Best-effort Supabase storage removal
-        async function deleteSupabaseStorageFile(fileUrl) {
-            if (!fileUrl || typeof fileUrl !== "string") return;
-            try {
-                const marker = `/${SUPABASE_BUCKET}/`;
-                const idx = fileUrl.indexOf(marker);
-                if (idx !== -1) {
-                    const storagePath = decodeURIComponent(fileUrl.slice(idx + marker.length));
-                    if (storagePath) {
-                        await supabase.storage.from(SUPABASE_BUCKET).remove([storagePath]);
-                    }
-                }
-            } catch (storageErr) {
-                console.warn("Could not remove file from Supabase storage:", storageErr.message);
-            }
-        }
-
         await deleteSupabaseStorageFile(song.audioUrl);
         await deleteSupabaseStorageFile(song.coverUrl);
 
@@ -1568,6 +1572,116 @@ app.patch("/api/admin/songs/:songId/verify", async (req, res) => {
         res.status(500).json({ message: "Failed to verify song." });
     }
 });
+
+app.patch(
+    "/api/admin/songs/:songId",
+    (req, res, next) => {
+        getAdminUserOr403(req, res)
+            .then((admin) => {
+                if (admin) {
+                    req.adminUser = admin;
+                    next();
+                }
+            })
+            .catch(next);
+    },
+    upload.fields([{ name: "audio", maxCount: 1 }, { name: "cover", maxCount: 1 }]),
+    async (req, res) => {
+        try {
+            const admin = req.adminUser;
+            const { songId } = req.params;
+            if (!isId(songId)) {
+                return res.status(400).json({ message: "Invalid song id." });
+            }
+
+            const song = await Song.findById(songId);
+            if (!song) {
+                return res.status(404).json({ message: "Song not found." });
+            }
+            if (song.isPrivate) {
+                return res.status(403).json({ message: "Private vault songs cannot be modified by an administrator." });
+            }
+
+            const { title, artist, album, duration, removeCover, verificationStatus, rejectionReason } = req.body || {};
+
+            if (title !== undefined) {
+                const cleanTitle = String(title).trim();
+                if (!cleanTitle) {
+                    return res.status(400).json({ field: "title", message: "Song title is required." });
+                }
+                song.title = cleanTitle;
+            }
+            if (artist !== undefined) {
+                const cleanArtist = String(artist).trim();
+                if (!cleanArtist) {
+                    return res.status(400).json({ field: "artist", message: "Artist name is required." });
+                }
+                song.artist = cleanArtist;
+            }
+            if (album !== undefined) {
+                song.album = String(album).trim();
+            }
+            if (duration !== undefined) {
+                const cleanDuration = String(duration).trim();
+                song.duration = cleanDuration || "--:--";
+            }
+
+            const wasApproved = isSongApprovedPublic(song);
+
+            if (verificationStatus !== undefined && verificationStatus !== "") {
+                const cleanVerify = String(verificationStatus).toLowerCase().trim();
+                if (!["approved", "pending", "rejected"].includes(cleanVerify)) {
+                    return res.status(400).json({ message: "Invalid verification status." });
+                }
+                song.verificationStatus = cleanVerify;
+                song.rejectionReason =
+                    cleanVerify === "rejected" ? String(rejectionReason || "").trim().slice(0, 300) : "";
+                song.reviewedBy = admin._id;
+                song.reviewedAt = new Date();
+            }
+
+            const oldAudioUrl = song.audioUrl;
+            const oldCoverUrl = song.coverUrl;
+            let replaceOldAudio = false;
+            let replaceOldCover = false;
+
+            if (req.files?.audio?.[0]) {
+                song.audioUrl = await uploadToSupabase("audio", req.files.audio[0]);
+                replaceOldAudio = Boolean(oldAudioUrl && oldAudioUrl !== song.audioUrl);
+            }
+
+            if (req.files?.cover?.[0]) {
+                song.coverUrl = await uploadToSupabase("covers", req.files.cover[0]);
+                replaceOldCover = Boolean(oldCoverUrl && oldCoverUrl !== song.coverUrl);
+            } else if (removeCover === "true" || removeCover === true) {
+                song.coverUrl = "";
+                replaceOldCover = Boolean(oldCoverUrl);
+            }
+
+            await song.save();
+
+            if (replaceOldAudio) await deleteSupabaseStorageFile(oldAudioUrl);
+            if (replaceOldCover) await deleteSupabaseStorageFile(oldCoverUrl);
+
+            if (wasApproved !== isSongApprovedPublic(song)) {
+                broadcastPublicStats(true).catch(() => {});
+            }
+
+            await song.populate("uploadedBy", "name email isAdmin isArtist");
+            await song.populate("reviewedBy", "name email");
+
+            res.json({
+                success: true,
+                song: serializeAdminSong(song),
+                audioChanged: replaceOldAudio,
+                message: `"${song.title}" details updated.`
+            });
+        } catch (err) {
+            console.error("admin-edit-song error:", err);
+            res.status(500).json({ message: err.message || "Failed to update song." });
+        }
+    }
+);
 
 /* ============================================================
    USER DATA & PLAYLISTS
