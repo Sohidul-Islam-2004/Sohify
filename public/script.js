@@ -51,7 +51,7 @@ fetch("/api/users/session", {
             const payload = await res.json().catch(() => ({}));
             if (payload.authenticated) setAuthStateUI(true);
         } else if (res.status === 401 && storedToken) {
-            ["sohify_token", "sohify_user", "sohify_username", "sohify_user_id", "sohify_is_admin", "sohify_avatar", "sohify_remember_me", "sohify_remember_expires_at"].forEach((k) => {
+            ["sohify_token", "sohify_user", "sohify_username", "sohify_user_id", "sohify_is_admin", "sohify_is_artist", "sohify_avatar", "sohify_remember_me", "sohify_remember_expires_at"].forEach((k) => {
                 localStorage.removeItem(k);
                 sessionStorage.removeItem(k);
             });

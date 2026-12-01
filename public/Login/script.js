@@ -11,6 +11,7 @@ const SESSION_KEYS = [
     "sohify_username",
     "sohify_user_id",
     "sohify_is_admin",
+    "sohify_is_artist",
     "sohify_avatar",
     "sohify_remember_me",
     "sohify_remember_expires_at"
@@ -77,12 +78,14 @@ function saveSession(token, user, remember, expiresAt) {
     clearSession();
     const username = user.name || user.email.split("@")[0];
     const isAdminStr = String(Boolean(user.isAdmin));
+    const isArtistStr = String(Boolean(user.isArtist));
 
     sessionStorage.setItem("sohify_token", token);
     sessionStorage.setItem("sohify_user", user.email);
     sessionStorage.setItem("sohify_username", username);
     sessionStorage.setItem("sohify_user_id", user.id);
     sessionStorage.setItem("sohify_is_admin", isAdminStr);
+    sessionStorage.setItem("sohify_is_artist", isArtistStr);
     if (user.avatarUrl) sessionStorage.setItem("sohify_avatar", user.avatarUrl);
 
     if (remember) {
@@ -91,6 +94,7 @@ function saveSession(token, user, remember, expiresAt) {
         localStorage.setItem("sohify_username", username);
         localStorage.setItem("sohify_user_id", user.id);
         localStorage.setItem("sohify_is_admin", isAdminStr);
+        localStorage.setItem("sohify_is_artist", isArtistStr);
         if (user.avatarUrl) localStorage.setItem("sohify_avatar", user.avatarUrl);
         localStorage.setItem("sohify_remember_me", "true");
         localStorage.setItem(REMEMBER_EMAIL_KEY, user.email);
@@ -190,7 +194,13 @@ window.addEventListener("DOMContentLoaded", async () => {
         rememberCheckbox.checked = true;
     }
 
-    if (params.get("expired") === "1") {
+    const storedAuthNotice = sessionStorage.getItem("sohify_auth_notice");
+    if (storedAuthNotice) {
+        sessionStorage.removeItem("sohify_auth_notice");
+        showAlert(loginAlert, storedAuthNotice, "error");
+    } else if (params.get("restricted") === "1") {
+        showAlert(loginAlert, "Your account access has been restricted by an administrator.", "error");
+    } else if (params.get("expired") === "1") {
         showAlert(loginAlert, "Your session expired. Please sign in again.", "info");
     }
 
@@ -224,6 +234,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                     localStorage.setItem("sohify_username", username);
                     localStorage.setItem("sohify_user_id", u.id);
                     localStorage.setItem("sohify_is_admin", String(Boolean(u.isAdmin)));
+                    localStorage.setItem("sohify_is_artist", String(Boolean(u.isArtist)));
                     if (u.avatarUrl) localStorage.setItem("sohify_avatar", u.avatarUrl);
                     localStorage.setItem("sohify_remember_me", "true");
                     localStorage.setItem(REMEMBER_EMAIL_KEY, u.email);
@@ -235,9 +246,15 @@ window.addEventListener("DOMContentLoaded", async () => {
                     return;
                 }
             }
-        } else if (res.status === 401 && isRemembered) {
-            clearSession();
-            localStorage.removeItem(REMEMBER_EMAIL_KEY);
+        } else if (res.status === 401 || res.status === 403) {
+            const errPayload = await res.json().catch(() => ({}));
+            if (isRemembered || errPayload.restricted) {
+                clearSession();
+                localStorage.removeItem(REMEMBER_EMAIL_KEY);
+            }
+            if (errPayload.restricted && errPayload.message) {
+                showAlert(loginAlert, errPayload.message, "error");
+            }
         }
     } catch {
         /* offline — stay on the page */

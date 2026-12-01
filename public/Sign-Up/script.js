@@ -11,6 +11,7 @@ const SESSION_KEYS = [
     "sohify_username",
     "sohify_user_id",
     "sohify_is_admin",
+    "sohify_is_artist",
     "sohify_avatar",
     "sohify_remember_me",
     "sohify_remember_expires_at",
@@ -351,6 +352,7 @@ verifyForm.addEventListener("submit", async (e) => {
         const username = user.name || user.email.split("@")[0];
         const token = data.token || "";
         const isAdminStr = String(Boolean(user.isAdmin));
+        const isArtistStr = String(Boolean(user.isArtist));
         const remember = data.rememberMe !== false;
         const expiresAt = Number(data.expiresAt) || Date.now() + THIRTY_DAYS_MS;
 
@@ -364,6 +366,7 @@ verifyForm.addEventListener("submit", async (e) => {
         sessionStorage.setItem("sohify_username", username);
         sessionStorage.setItem("sohify_user_id", user.id);
         sessionStorage.setItem("sohify_is_admin", isAdminStr);
+        sessionStorage.setItem("sohify_is_artist", isArtistStr);
         if (user.avatarUrl) sessionStorage.setItem("sohify_avatar", user.avatarUrl);
 
         if (remember) {
@@ -372,6 +375,7 @@ verifyForm.addEventListener("submit", async (e) => {
             localStorage.setItem("sohify_username", username);
             localStorage.setItem("sohify_user_id", user.id);
             localStorage.setItem("sohify_is_admin", isAdminStr);
+            localStorage.setItem("sohify_is_artist", isArtistStr);
             if (user.avatarUrl) localStorage.setItem("sohify_avatar", user.avatarUrl);
             localStorage.setItem("sohify_remember_me", "true");
             localStorage.setItem("sohify_remember_email", user.email);

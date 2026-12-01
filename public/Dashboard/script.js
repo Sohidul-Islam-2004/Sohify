@@ -113,6 +113,7 @@ const SESSION_KEYS = [
     "sohify_username",
     "sohify_user_id",
     "sohify_is_admin",
+    "sohify_is_artist",
     "sohify_avatar",
     "sohify_remember_me",
     "sohify_remember_expires_at",
@@ -146,9 +147,15 @@ function purgeExpiredRememberedSession() {
     return false;
 }
 
-function goToLogin(expired) {
+function goToLogin(expired, restrictedMessage = "") {
+    if (restrictedMessage) {
+        try {
+            sessionStorage.setItem("sohify_auth_notice", restrictedMessage);
+        } catch {}
+    }
     const next = encodeURIComponent(location.pathname + location.hash);
-    location.href = `/Login?${expired ? "expired=1&" : ""}next=${next}`;
+    const flags = `${expired ? "expired=1&" : ""}${restrictedMessage ? "restricted=1&" : ""}`;
+    location.href = `/Login?${flags}next=${next}`;
 }
 
 async function verifyAndSyncSession() {
@@ -171,6 +178,7 @@ async function verifyAndSyncSession() {
                     name,
                     email: u.email,
                     isAdmin: Boolean(u.isAdmin),
+                    isArtist: Boolean(u.isArtist),
                     avatar: u.avatarUrl || sessionGet("sohify_avatar") || ""
                 };
 
@@ -178,6 +186,7 @@ async function verifyAndSyncSession() {
                 sessionStorage.setItem("sohify_username", name);
                 sessionStorage.setItem("sohify_user_id", String(u.id));
                 sessionStorage.setItem("sohify_is_admin", String(Boolean(u.isAdmin)));
+                sessionStorage.setItem("sohify_is_artist", String(Boolean(u.isArtist)));
                 if (u.avatarUrl) sessionStorage.setItem("sohify_avatar", u.avatarUrl);
 
                 if (payload.rememberMe) {
@@ -185,16 +194,24 @@ async function verifyAndSyncSession() {
                     localStorage.setItem("sohify_username", name);
                     localStorage.setItem("sohify_user_id", String(u.id));
                     localStorage.setItem("sohify_is_admin", String(Boolean(u.isAdmin)));
+                    localStorage.setItem("sohify_is_artist", String(Boolean(u.isArtist)));
                     if (u.avatarUrl) localStorage.setItem("sohify_avatar", u.avatarUrl);
                     localStorage.setItem("sohify_remember_me", "true");
                     localStorage.setItem("sohify_remember_email", u.email);
                     if (payload.expiresAt) localStorage.setItem("sohify_remember_expires_at", String(payload.expiresAt));
                 }
             }
-        } else if (res.status === 401 && hadSession) {
-            clearSession();
-            state.user = null;
-            toast("Session expired. Please sign in again.");
+        } else if (res.status === 401 || res.status === 403) {
+            const errData = await res.json().catch(() => ({}));
+            if (hadSession || errData.restricted) {
+                clearSession();
+                state.user = null;
+                if (errData.restricted) {
+                    goToLogin(false, errData.message || "Your account has been restricted.");
+                } else {
+                    toast("Session expired. Please sign in again.");
+                }
+            }
         }
     } catch {
         /* keep offline/cached client user gracefully */
@@ -217,9 +234,9 @@ async function api(path, { method = "GET", json, body } = {}) {
         throw Object.assign(new Error("Can't reach the server. Check your connection."), { network: true });
     }
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && data.authError) {
+    if ((res.status === 401 || res.status === 403) && data.authError) {
         clearSession();
-        goToLogin(true);
+        goToLogin(!data.restricted, data.restricted ? data.message : "");
         throw new Error(data.message);
     }
     if (!res.ok) throw Object.assign(new Error(data.message || `Request failed (${res.status})`), { field: data.field, status: res.status });
@@ -239,9 +256,9 @@ function apiUpload(method, path, formData, onProgress) {
             try {
                 data = JSON.parse(xhr.responseText);
             } catch {}
-            if (xhr.status === 401 && data.authError) {
+            if ((xhr.status === 401 || xhr.status === 403) && data.authError) {
                 clearSession();
-                goToLogin(true);
+                goToLogin(!data.restricted, data.restricted ? data.message : "");
                 return reject(new Error(data.message));
             }
             if (xhr.status >= 200 && xhr.status < 300) resolve(data);
@@ -276,6 +293,7 @@ const adminState = {
     users: [],
     tab: "songs",
     songFilter: "all",
+    userFilter: "all",
     songQuery: "",
     userQuery: "",
     loading: false,
@@ -296,6 +314,7 @@ const settings = Object.assign(
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
 
 const isLoggedIn = () => !!state.user;
+const isPublicCatalogSong = (s) => !!(s && !s.isPrivate && s.verificationStatus === "approved");
 const canDeleteSong = (song) => !!(state.user && state.user.isAdmin && song && !song.isPrivate);
 const myUploads = () => (state.user ? state.catalog.filter((id) => {
     const s = state.songs.get(id);
@@ -303,6 +322,7 @@ const myUploads = () => (state.user ? state.catalog.filter((id) => {
 }) : []);
 
 function mapSong(s) {
+    const priv = !!s.isPrivate;
     return {
         id: String(s._id || s.id),
         title: s.title || "Untitled",
@@ -311,7 +331,9 @@ function mapSong(s) {
         duration: s.duration && s.duration !== "--:--" ? s.duration : "",
         cover: s.coverUrl || "",
         src: s.audioUrl,
-        isPrivate: !!s.isPrivate,
+        isPrivate: priv,
+        verificationStatus: priv ? "approved" : (s.verificationStatus || "approved"),
+        rejectionReason: s.rejectionReason || "",
         uploadedBy: s.uploadedBy ? String(s.uploadedBy._id || s.uploadedBy.id || s.uploadedBy) : null
     };
 }
@@ -816,6 +838,20 @@ function renderSidebar() {
 }
 
 /* ---- Pieces ---------------------------------------------------------------- */
+function songStatusTagHTML(song) {
+    if (song.isPrivate) {
+        return `<em class="tag" title="Only you can see this"><i class="fa-solid fa-lock"></i> Private</em>`;
+    }
+    if (song.verificationStatus === "pending") {
+        return `<em class="tag tag-pending" title="Waiting for admin verification"><i class="fa-solid fa-clock"></i> Pending review</em>`;
+    }
+    if (song.verificationStatus === "rejected") {
+        const reasonTip = song.rejectionReason ? `Rejected: ${song.rejectionReason}` : "Rejected by admin";
+        return `<em class="tag tag-rejected" title="${esc(reasonTip)}"><i class="fa-solid fa-ban"></i> Rejected</em>`;
+    }
+    return "";
+}
+
 function rowHTML(song, i, { showLike = true } = {}) {
     const liked = state.liked.has(song.id);
     const current = P.currentId === song.id;
@@ -824,7 +860,7 @@ function rowHTML(song, i, { showLike = true } = {}) {
         <div class="c-title">
             <img class="thumb" src="${esc(coverOf(song))}" alt="" loading="lazy">
             <div class="c-title-text">
-                <div class="t-name"><span>${esc(song.title)}</span>${song.isPrivate ? `<em class="tag" title="Only you can see this"><i class="fa-solid fa-lock"></i> Private</em>` : ""}</div>
+                <div class="t-name"><span>${esc(song.title)}</span>${songStatusTagHTML(song)}</div>
                 <div class="t-artist">${esc(song.artist)}</div>
             </div>
         </div>
@@ -846,13 +882,20 @@ function tracklistHTML(ids) {
 
 function songCardHTML(song, listKey) {
     const current = P.currentId === song.id;
+    const statusSuffix = song.isPrivate
+        ? " · Private"
+        : song.verificationStatus === "pending"
+        ? " · Pending review"
+        : song.verificationStatus === "rejected"
+        ? " · Rejected"
+        : "";
     return `<div class="card ${current ? "is-current" : ""}" data-song="${song.id}" data-list="${listKey}" role="button" tabindex="0" aria-label="Play ${esc(song.title)}">
         <div class="card-art">
             <img src="${esc(coverOf(song))}" alt="" loading="lazy">
             <span class="card-play" aria-hidden="true"><i class="fa-solid ${current && !audio.paused ? "fa-pause" : "fa-play"}"></i></span>
         </div>
         <div class="card-title">${esc(song.title)}</div>
-        <div class="card-sub">${esc(song.artist)}${song.isPrivate ? " · Private" : ""}</div>
+        <div class="card-sub">${esc(song.artist)}${statusSuffix}</div>
     </div>`;
 }
 
@@ -926,7 +969,7 @@ const CURATED_MIXES = [
 ];
 
 function getMoodIds(moodKey) {
-    const publicIds = state.catalog.filter((id) => !state.songs.get(id).isPrivate);
+    const publicIds = state.catalog.filter((id) => isPublicCatalogSong(state.songs.get(id)));
     const matchRegex = (re) =>
         publicIds.filter((id) => {
             const s = state.songs.get(id);
@@ -998,11 +1041,13 @@ function homeHTML() {
         )
         .join("")}</div>`;
 
-    if (state.catalog.length > 0) {
+    const publicCatalogIds = state.catalog.filter((id) => isPublicCatalogSong(state.songs.get(id)));
+
+    if (publicCatalogIds.length > 0 || (isLoggedIn() && moodMeta.key === "local" && state.catalog.length > 0)) {
         state.lists.fresh = { ids: moodIds, label: moodMeta.heading, key: moodMeta.key === "local" ? "uploads" : "home" };
         const gridBody = moodIds.length
             ? `<div class="card-row one-line">${moodIds.slice(0, 12).map((id) => songCardHTML(state.songs.get(id), "fresh")).join("")}</div>`
-            : emptyHTML("fa-music", "No tracks in this view yet", moodMeta.key === "local" ? "Upload a private track to see it here." : "Try another mood filter.");
+            : emptyHTML("fa-music", "No tracks in this view yet", moodMeta.key === "local" ? "Upload a track to see it here." : "Try another mood filter.");
         parts.push(sectionHTML(moodMeta.heading, pillsHTML + gridBody, moodMeta.key === "favorites" ? "#/liked" : moodMeta.key === "local" ? "#/uploads" : "", "moodCatalogSection"));
     }
 
@@ -1016,7 +1061,7 @@ function homeHTML() {
         parts.push(sectionHTML("Your uploads", `<div class="card-row one-line">${uploads.slice(0, 12).map((id) => songCardHTML(state.songs.get(id), "uploads")).join("")}</div>`, "#/uploads"));
     }
 
-    if (state.catalog.length > 0) {
+    if (publicCatalogIds.length > 0) {
         const mixesHTML = `<div class="card-row">${CURATED_MIXES.map(
             (mix) => `<div class="card" data-mix="${mix.id}" role="button" tabindex="0" aria-label="Play ${esc(mix.title)}">
                 <div class="card-art">
@@ -1075,7 +1120,7 @@ function listView(route) {
             return {
                 key: "uploads",
                 label: "My uploads",
-                head: { type: "Collection", title: "My uploads", icon: "fa-cloud-arrow-up", iconClass: "uploads", owner: true, desc: "Songs you uploaded. Private songs are only visible to you." },
+                head: { type: "Collection", title: "My uploads", icon: "fa-cloud-arrow-up", iconClass: "uploads", owner: true, desc: "Songs you uploaded. Private songs are only visible to you; artist uploads for everyone require admin verification." },
                 ids: myUploads(),
                 empty: emptyHTML(
                     "fa-cloud-arrow-up",
@@ -1098,6 +1143,7 @@ function listView(route) {
             const words = q.split(/\s+/).filter(Boolean);
             const ids = Array.from(state.songs.values())
                 .filter((s) => {
+                    if (!isPublicCatalogSong(s) && !(state.user && s.uploadedBy === state.user.id)) return false;
                     const hay = `${s.title} ${s.artist} ${s.album}`.toLowerCase();
                     return words.every((w) => hay.includes(w));
                 })
@@ -1230,13 +1276,15 @@ function previewAdminSong(songId) {
 
 function filteredAdminSongs() {
     let list = adminState.songs;
-    if (adminState.songFilter === "public") list = list.filter((s) => !s.isPrivate);
+    if (adminState.songFilter === "pending") list = list.filter((s) => !s.isPrivate && s.verificationStatus === "pending");
+    else if (adminState.songFilter === "public") list = list.filter((s) => !s.isPrivate && s.verificationStatus === "approved");
+    else if (adminState.songFilter === "rejected") list = list.filter((s) => !s.isPrivate && s.verificationStatus === "rejected");
     else if (adminState.songFilter === "private") list = list.filter((s) => s.isPrivate);
 
     const q = adminState.songQuery.trim().toLowerCase();
     if (q) {
         list = list.filter((s) => {
-            const hay = `${s.title || ""} ${s.artist || ""} ${s.album || ""} ${s.uploadedBy?.name || ""} ${s.uploadedBy?.email || ""}`.toLowerCase();
+            const hay = `${s.title || ""} ${s.artist || ""} ${s.album || ""} ${s.uploadedBy?.name || ""} ${s.uploadedBy?.email || ""} ${s.verificationStatus || ""}`.toLowerCase();
             return hay.includes(q);
         });
     }
@@ -1244,12 +1292,49 @@ function filteredAdminSongs() {
 }
 
 function filteredAdminUsers() {
+    let list = adminState.users;
+    if (adminState.userFilter === "listener") list = list.filter((u) => !u.isAdmin && !u.isArtist);
+    else if (adminState.userFilter === "artist") list = list.filter((u) => !u.isAdmin && u.isArtist);
+    else if (adminState.userFilter === "admin") list = list.filter((u) => u.isAdmin);
+    else if (adminState.userFilter === "suspended") list = list.filter((u) => u.accountStatus === "suspended");
+    else if (adminState.userFilter === "blocked") list = list.filter((u) => u.accountStatus === "blocked");
+
     const q = adminState.userQuery.trim().toLowerCase();
-    if (!q) return adminState.users;
-    return adminState.users.filter((u) => {
-        const hay = `${u.name || ""} ${u.email || ""} ${u.isAdmin ? "admin" : "listener"}`.toLowerCase();
+    if (!q) return list;
+    return list.filter((u) => {
+        const role = u.isAdmin ? "admin" : u.isArtist ? "artist" : "listener";
+        const hay = `${u.name || ""} ${u.email || ""} ${role} ${u.accountStatus || "active"}`.toLowerCase();
         return hay.includes(q);
     });
+}
+
+function adminSongBadgeHTML(s) {
+    if (s.isPrivate) {
+        return `<span class="admin-badge private"><i class="fa-solid fa-lock"></i> Private</span>`;
+    }
+    if (s.verificationStatus === "pending") {
+        return `<span class="admin-badge pending"><i class="fa-solid fa-clock"></i> Pending review</span>`;
+    }
+    if (s.verificationStatus === "rejected") {
+        return `<span class="admin-badge rejected" title="${esc(s.rejectionReason || "Rejected by admin")}"><i class="fa-solid fa-ban"></i> Rejected</span>` +
+            (s.rejectionReason ? `<div class="admin-subnote" title="${esc(s.rejectionReason)}">${esc(s.rejectionReason)}</div>` : "");
+    }
+    return `<span class="admin-badge public"><i class="fa-solid fa-circle-check"></i> Verified</span>`;
+}
+
+function adminSongActionsHTML(s) {
+    if (s.isPrivate) {
+        return `<span class="admin-badge protected" title="Private vault songs are protected"><i class="fa-solid fa-lock"></i> Protected</span>`;
+    }
+    const buttons = [];
+    if (s.verificationStatus === "pending" || s.verificationStatus === "rejected") {
+        buttons.push(`<button type="button" class="admin-act-btn approve" data-admin-verify="${esc(s.id)}" title="Verify and publish to everyone"><i class="fa-solid fa-check"></i> Verify</button>`);
+    }
+    if (s.verificationStatus === "pending") {
+        buttons.push(`<button type="button" class="admin-act-btn warn" data-admin-reject="${esc(s.id)}" title="Reject submission"><i class="fa-solid fa-xmark"></i> Reject</button>`);
+    }
+    buttons.push(`<button type="button" class="admin-del-btn" data-admin-delete="${esc(s.id)}" title="Delete permanently"><i class="fa-solid fa-trash-can"></i> Delete</button>`);
+    return `<div class="admin-actions">${buttons.join("")}</div>`;
 }
 
 function adminSongsRowsHTML() {
@@ -1266,16 +1351,15 @@ function adminSongsRowsHTML() {
             <span>Title &amp; Artist</span>
             <span class="col-album">Album</span>
             <span class="col-dur">Time</span>
-            <span>Visibility</span>
+            <span>Status</span>
             <span class="col-uploader">Uploader</span>
-            <span>Action</span>
+            <span>Actions</span>
         </div>
         ${songs
             .map((s) => {
                 const playing = P.currentId === s.id && !audio.paused;
-                const uploader = s.uploadedBy
-                    ? `${esc(s.uploadedBy.name)}${s.uploadedBy.isAdmin ? " (Admin)" : ""}`
-                    : "Platform catalog";
+                const roleTag = s.uploadedBy?.isAdmin ? " (Admin)" : s.uploadedBy?.isArtist ? " (Artist)" : "";
+                const uploader = s.uploadedBy ? `${esc(s.uploadedBy.name)}${roleTag}` : "Platform catalog";
                 return `<div class="admin-row admin-songs-cols ${P.currentId === s.id ? "is-current" : ""}" data-admin-song="${esc(s.id)}">
                     <div class="admin-cover-wrap">
                         <img src="${esc(s.coverUrl || DEFAULT_COVER)}" alt="" loading="lazy">
@@ -1289,22 +1373,67 @@ function adminSongsRowsHTML() {
                     </div>
                     <div class="admin-ellipsis col-album">${esc(s.album || "—")}</div>
                     <div class="admin-ellipsis col-dur">${esc(s.duration || "--:--")}</div>
-                    <div>
-                        <span class="admin-badge ${s.isPrivate ? "private" : "public"}">
-                            <i class="fa-solid ${s.isPrivate ? "fa-lock" : "fa-globe"}"></i> ${s.isPrivate ? "Private" : "Public"}
-                        </span>
-                    </div>
+                    <div>${adminSongBadgeHTML(s)}</div>
                     <div class="admin-ellipsis col-uploader">${uploader}</div>
-                    <div>
-                        ${
-                            s.isPrivate
-                                ? `<span class="admin-badge protected" title="Private vault songs are protected"><i class="fa-solid fa-lock"></i> Protected</span>`
-                                : `<button type="button" class="admin-del-btn" data-admin-delete="${esc(s.id)}"><i class="fa-solid fa-trash-can"></i> Delete</button>`
-                        }
-                    </div>
+                    <div>${adminSongActionsHTML(s)}</div>
                 </div>`;
             })
             .join("")}
+    </div>`;
+}
+
+function adminUserRoleBadgeHTML(u) {
+    if (u.isAdmin) return `<span class="admin-badge admin"><i class="fa-solid fa-shield-halved"></i> Admin</span>`;
+    if (u.isArtist) return `<span class="admin-badge artist"><i class="fa-solid fa-microphone-lines"></i> Artist</span>`;
+    return `<span class="admin-badge listener"><i class="fa-solid fa-headphones"></i> Listener</span>`;
+}
+
+function adminUserStatusBadgeHTML(u) {
+    const status = u.accountStatus || "active";
+    if (status === "blocked") {
+        return `<span class="admin-badge blocked"><i class="fa-solid fa-ban"></i> Blocked</span>` +
+            (u.statusReason ? `<div class="admin-subnote" title="${esc(u.statusReason)}">${esc(u.statusReason)}</div>` : "");
+    }
+    if (status === "suspended") {
+        let note = u.statusReason || "";
+        if (u.suspendedUntil) {
+            const untilStr = new Date(u.suspendedUntil).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+            note = `Until ${untilStr}${note ? ` · ${note}` : ""}`;
+        }
+        return `<span class="admin-badge suspended"><i class="fa-solid fa-clock"></i> Suspended</span>` +
+            (note ? `<div class="admin-subnote" title="${esc(note)}">${esc(note)}</div>` : "");
+    }
+    return `<span class="admin-badge ${u.isEmailVerified ? "public" : "private"}">
+        <i class="fa-solid ${u.isEmailVerified ? "fa-circle-check" : "fa-clock"}"></i> ${u.isEmailVerified ? "Active" : "Unverified"}
+    </span>`;
+}
+
+function adminUserActionsHTML(u) {
+    if (u.isAdmin || u.id === state.user?.id) {
+        return `<span class="admin-badge protected"><i class="fa-solid fa-shield-halved"></i> Protected</span>`;
+    }
+    const roleBtn = `<button type="button" class="admin-act-btn ${u.isArtist ? "" : "approve"}" data-admin-role="${esc(u.id)}" title="${u.isArtist ? "Change back to Listener" : "Promote user to Artist"}">
+        <i class="fa-solid ${u.isArtist ? "fa-user-minus" : "fa-microphone-lines"}"></i> ${u.isArtist ? "Remove Artist" : "Make Artist"}
+    </button>`;
+
+    const status = u.accountStatus || "active";
+    if (status === "blocked") {
+        return `<div class="admin-actions">
+            ${roleBtn}
+            <button type="button" class="admin-act-btn approve" data-admin-activate="${esc(u.id)}"><i class="fa-solid fa-lock-open"></i> Unblock</button>
+        </div>`;
+    }
+    if (status === "suspended") {
+        return `<div class="admin-actions">
+            ${roleBtn}
+            <button type="button" class="admin-act-btn approve" data-admin-activate="${esc(u.id)}"><i class="fa-solid fa-rotate-left"></i> Unsuspend</button>
+            <button type="button" class="admin-act-btn danger" data-admin-block="${esc(u.id)}"><i class="fa-solid fa-ban"></i> Block</button>
+        </div>`;
+    }
+    return `<div class="admin-actions">
+        ${roleBtn}
+        <button type="button" class="admin-act-btn warn" data-admin-suspend="${esc(u.id)}"><i class="fa-solid fa-pause"></i> Suspend</button>
+        <button type="button" class="admin-act-btn danger" data-admin-block="${esc(u.id)}"><i class="fa-solid fa-ban"></i> Block</button>
     </div>`;
 }
 
@@ -1314,7 +1443,7 @@ function adminUsersRowsHTML() {
     }
     const users = filteredAdminUsers();
     if (!users.length) {
-        return emptyHTML("fa-users", "No users match", "Try a different name or email.");
+        return emptyHTML("fa-users", "No users match", "Try a different filter or search query.");
     }
     return `<div class="admin-table">
         <div class="admin-thead admin-users-cols">
@@ -1324,25 +1453,19 @@ function adminUsersRowsHTML() {
             <span>Role</span>
             <span class="col-status">Status</span>
             <span class="col-joined">Joined</span>
+            <span>Actions</span>
         </div>
         ${users
             .map((u) => {
                 const joined = u.createdAt ? new Date(u.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—";
-                return `<div class="admin-row admin-users-cols">
+                return `<div class="admin-row admin-users-cols" data-admin-user="${esc(u.id)}">
                     <div>${avatarHTML({ name: u.name, avatar: u.avatarUrl })}</div>
                     <div class="admin-cell-main"><strong>${esc(u.name)}</strong></div>
                     <div class="admin-ellipsis col-email">${esc(u.email)}</div>
-                    <div>
-                        <span class="admin-badge ${u.isAdmin ? "admin" : "listener"}">
-                            <i class="fa-solid ${u.isAdmin ? "fa-shield-halved" : "fa-headphones"}"></i> ${u.isAdmin ? "Admin" : "Listener"}
-                        </span>
-                    </div>
-                    <div class="col-status">
-                        <span class="admin-badge ${u.isEmailVerified ? "public" : "private"}">
-                            <i class="fa-solid ${u.isEmailVerified ? "fa-circle-check" : "fa-clock"}"></i> ${u.isEmailVerified ? "Verified" : "Pending"}
-                        </span>
-                    </div>
+                    <div>${adminUserRoleBadgeHTML(u)}</div>
+                    <div class="col-status">${adminUserStatusBadgeHTML(u)}</div>
                     <div class="admin-ellipsis col-joined">${esc(joined)}</div>
+                    <div>${adminUserActionsHTML(u)}</div>
                 </div>`;
             })
             .join("")}
@@ -1358,20 +1481,35 @@ function renderAdminTableBody() {
 function adminHTML() {
     const st = adminState.stats || {
         totalSongs: adminState.songs.length,
-        publicSongs: adminState.songs.filter((s) => !s.isPrivate).length,
+        publicSongs: adminState.songs.filter((s) => !s.isPrivate && s.verificationStatus === "approved").length,
+        pendingSongs: adminState.songs.filter((s) => !s.isPrivate && s.verificationStatus === "pending").length,
+        rejectedSongs: adminState.songs.filter((s) => !s.isPrivate && s.verificationStatus === "rejected").length,
         privateSongs: adminState.songs.filter((s) => s.isPrivate).length,
         totalUsers: adminState.users.length,
         adminUsers: adminState.users.filter((u) => u.isAdmin).length,
-        regularUsers: adminState.users.filter((u) => !u.isAdmin).length
+        artistUsers: adminState.users.filter((u) => !u.isAdmin && u.isArtist).length,
+        regularUsers: adminState.users.filter((u) => !u.isAdmin && !u.isArtist).length,
+        suspendedUsers: adminState.users.filter((u) => u.accountStatus === "suspended").length,
+        blockedUsers: adminState.users.filter((u) => u.accountStatus === "blocked").length
     };
+
     const allCount = adminState.songs.length;
-    const pubCount = adminState.songs.filter((s) => !s.isPrivate).length;
+    const pendCount = adminState.songs.filter((s) => !s.isPrivate && s.verificationStatus === "pending").length;
+    const pubCount = adminState.songs.filter((s) => !s.isPrivate && s.verificationStatus === "approved").length;
+    const rejCount = adminState.songs.filter((s) => !s.isPrivate && s.verificationStatus === "rejected").length;
     const privCount = adminState.songs.filter((s) => s.isPrivate).length;
+
+    const uAllCount = adminState.users.length;
+    const uListenerCount = adminState.users.filter((u) => !u.isAdmin && !u.isArtist).length;
+    const uArtistCount = adminState.users.filter((u) => !u.isAdmin && u.isArtist).length;
+    const uAdminCount = adminState.users.filter((u) => u.isAdmin).length;
+    const uSuspendedCount = adminState.users.filter((u) => u.accountStatus === "suspended").length;
+    const uBlockedCount = adminState.users.filter((u) => u.accountStatus === "blocked").length;
 
     return `<header class="admin-head">
         <div>
             <h1>Admin Hub</h1>
-            <p>Platform overview, catalog moderation, and user directory</p>
+            <p>Verify artist uploads, assign artist roles, and moderate accounts</p>
         </div>
         <button type="button" class="btn btn-secondary" data-admin-refresh ${adminState.loading ? "disabled" : ""}>
             <i class="fa-solid fa-rotate ${adminState.loading ? "fa-spin" : ""}"></i> Refresh
@@ -1385,8 +1523,10 @@ function adminHTML() {
                 <div class="admin-stat-label">Total songs</div>
                 <div class="admin-stat-num">${Number(st.totalSongs).toLocaleString()}</div>
                 <div class="admin-subpills">
-                    <button type="button" class="admin-subpill" data-admin-jump="public">${Number(st.publicSongs).toLocaleString()} Public catalog</button>
+                    <button type="button" class="admin-subpill" data-admin-jump="pending">${Number(st.pendingSongs || 0).toLocaleString()} Pending verification</button>
+                    <button type="button" class="admin-subpill" data-admin-jump="public">${Number(st.publicSongs).toLocaleString()} Verified public</button>
                     <button type="button" class="admin-subpill" data-admin-jump="private">${Number(st.privateSongs).toLocaleString()} Private vault</button>
+                    ${Number(st.rejectedSongs || 0) > 0 ? `<button type="button" class="admin-subpill" data-admin-jump="rejected">${Number(st.rejectedSongs).toLocaleString()} Rejected</button>` : ""}
                 </div>
             </div>
         </div>
@@ -1396,8 +1536,11 @@ function adminHTML() {
                 <div class="admin-stat-label">Total users</div>
                 <div class="admin-stat-num">${Number(st.totalUsers).toLocaleString()}</div>
                 <div class="admin-subpills">
-                    <button type="button" class="admin-subpill" data-admin-jump="users">${Number(st.adminUsers).toLocaleString()} Admins</button>
-                    <button type="button" class="admin-subpill" data-admin-jump="users">${Number(st.regularUsers).toLocaleString()} Listeners</button>
+                    <button type="button" class="admin-subpill" data-admin-jump="users:artist">${Number(st.artistUsers || 0).toLocaleString()} Artists</button>
+                    <button type="button" class="admin-subpill" data-admin-jump="users:listener">${Number(st.regularUsers).toLocaleString()} Listeners</button>
+                    <button type="button" class="admin-subpill" data-admin-jump="users:admin">${Number(st.adminUsers).toLocaleString()} Admins</button>
+                    ${Number(st.suspendedUsers || 0) > 0 ? `<button type="button" class="admin-subpill" data-admin-jump="users:suspended">${Number(st.suspendedUsers).toLocaleString()} Suspended</button>` : ""}
+                    ${Number(st.blockedUsers || 0) > 0 ? `<button type="button" class="admin-subpill" data-admin-jump="users:blocked">${Number(st.blockedUsers).toLocaleString()} Blocked</button>` : ""}
                 </div>
             </div>
         </div>
@@ -1405,10 +1548,11 @@ function adminHTML() {
 
     <div class="admin-tabs" role="tablist">
         <button type="button" class="admin-tab ${adminState.tab === "songs" ? "is-active" : ""}" data-admin-tab="songs">
-            <i class="fa-solid fa-sliders"></i> Manage songs <span class="admin-tab-count">${st.totalSongs}</span>
+            <i class="fa-solid fa-sliders"></i> Manage songs
+            <span class="admin-tab-count ${Number(st.pendingSongs || 0) > 0 ? "is-alert" : ""}">${Number(st.pendingSongs || 0) > 0 ? `${st.pendingSongs} pending` : st.totalSongs}</span>
         </button>
         <button type="button" class="admin-tab ${adminState.tab === "users" ? "is-active" : ""}" data-admin-tab="users">
-            <i class="fa-solid fa-user-group"></i> Users overview <span class="admin-tab-count">${st.totalUsers}</span>
+            <i class="fa-solid fa-user-group"></i> Manage users <span class="admin-tab-count">${st.totalUsers}</span>
         </button>
     </div>
 
@@ -1416,23 +1560,197 @@ function adminHTML() {
         <label class="search">
             <i class="fa-solid fa-magnifying-glass"></i>
             <input type="search" id="adminSearchInput" value="${esc(adminState.tab === "songs" ? adminState.songQuery : adminState.userQuery)}" placeholder="${
-                adminState.tab === "songs" ? "Search songs by title, artist, album or uploader" : "Search users by name, email or role"
+                adminState.tab === "songs" ? "Search songs by title, artist, album or uploader" : "Search users by name, email, role or status"
             }" autocomplete="off">
         </label>
         ${
             adminState.tab === "songs"
                 ? `<div class="admin-filters">
                     <button type="button" class="mood-pill ${adminState.songFilter === "all" ? "is-active" : ""}" data-admin-filter="all">All (${allCount})</button>
+                    <button type="button" class="mood-pill ${adminState.songFilter === "pending" ? "is-active" : ""}" data-admin-filter="pending"><i class="fa-solid fa-clock"></i> Pending (${pendCount})</button>
                     <button type="button" class="mood-pill ${adminState.songFilter === "public" ? "is-active" : ""}" data-admin-filter="public"><i class="fa-solid fa-globe"></i> Public (${pubCount})</button>
+                    <button type="button" class="mood-pill ${adminState.songFilter === "rejected" ? "is-active" : ""}" data-admin-filter="rejected"><i class="fa-solid fa-ban"></i> Rejected (${rejCount})</button>
                     <button type="button" class="mood-pill ${adminState.songFilter === "private" ? "is-active" : ""}" data-admin-filter="private"><i class="fa-solid fa-lock"></i> Private (${privCount})</button>
                    </div>`
-                : ""
+                : `<div class="admin-filters">
+                    <button type="button" class="mood-pill ${adminState.userFilter === "all" ? "is-active" : ""}" data-admin-user-filter="all">All (${uAllCount})</button>
+                    <button type="button" class="mood-pill ${adminState.userFilter === "artist" ? "is-active" : ""}" data-admin-user-filter="artist"><i class="fa-solid fa-microphone-lines"></i> Artists (${uArtistCount})</button>
+                    <button type="button" class="mood-pill ${adminState.userFilter === "listener" ? "is-active" : ""}" data-admin-user-filter="listener"><i class="fa-solid fa-headphones"></i> Listeners (${uListenerCount})</button>
+                    <button type="button" class="mood-pill ${adminState.userFilter === "admin" ? "is-active" : ""}" data-admin-user-filter="admin"><i class="fa-solid fa-shield-halved"></i> Admins (${uAdminCount})</button>
+                    <button type="button" class="mood-pill ${adminState.userFilter === "suspended" ? "is-active" : ""}" data-admin-user-filter="suspended"><i class="fa-solid fa-pause"></i> Suspended (${uSuspendedCount})</button>
+                    <button type="button" class="mood-pill ${adminState.userFilter === "blocked" ? "is-active" : ""}" data-admin-user-filter="blocked"><i class="fa-solid fa-ban"></i> Blocked (${uBlockedCount})</button>
+                   </div>`
         }
     </div>
 
     <div id="adminPaneBody">
         ${adminState.tab === "songs" ? adminSongsRowsHTML() : adminUsersRowsHTML()}
     </div>`;
+}
+
+/* ---- Admin Moderation Actions & Dialogs ----------------------------------- */
+const rejectSongDlg = $("#rejectSongDialog");
+let pendingRejectSong = null;
+
+function openRejectSongDialog(song) {
+    if (!state.user?.isAdmin || !song) return;
+    pendingRejectSong = song;
+    $("#rejectSongCover").src = song.coverUrl || coverOf(mapSong(song));
+    $("#rejectSongTitle").textContent = song.title || "Untitled";
+    $("#rejectSongArtist").textContent = song.artist || "Unknown artist";
+    $("#rejectReasonInput").value = "";
+    openDialog(rejectSongDlg);
+    $("#rejectReasonInput").focus();
+}
+
+$("#rejectSongForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!pendingRejectSong) return;
+    const btn = $("#rejectSongConfirmBtn");
+    const reason = $("#rejectReasonInput").value.trim();
+    const ok = await verifyAdminSong(pendingRejectSong.id, "reject", reason, btn);
+    if (ok) {
+        pendingRejectSong = null;
+        closeDialog(rejectSongDlg);
+    }
+});
+
+const userModDlg = $("#userModerationDialog");
+let pendingUserMod = null;
+
+function openUserModerationDialog(user, mode) {
+    if (!state.user?.isAdmin || !user) return;
+    pendingUserMod = { user, mode };
+    const isBlock = mode === "block";
+    $("#modUserTitle").textContent = isBlock ? `Block ${user.name}` : `Suspend ${user.name}`;
+    $("#modUserSubtitle").textContent = isBlock
+        ? `${user.name} (${user.email}) will be signed out and permanently blocked until an admin unblocks them.`
+        : `${user.name} (${user.email}) will be signed out and suspended from signing in for the chosen duration.`;
+    $("#modDurationGroup").hidden = isBlock;
+    $("#modReasonInput").value = "";
+    $("#modUserError").textContent = "";
+    $("#modConfirmBtn").textContent = isBlock ? "Block user" : "Suspend user";
+    openDialog(userModDlg);
+    (isBlock ? $("#modReasonInput") : $("#modDurationSelect")).focus();
+}
+
+$("#userModerationForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!pendingUserMod) return;
+    const { user, mode } = pendingUserMod;
+    const btn = $("#modConfirmBtn");
+    const err = $("#modUserError");
+    err.textContent = "";
+    const durationRaw = $("#modDurationSelect").value;
+    const reason = $("#modReasonInput").value.trim();
+    const payload = {
+        status: mode === "block" ? "blocked" : "suspended",
+        reason,
+        ...(mode === "suspend" && durationRaw ? { durationHours: Number(durationRaw) } : {})
+    };
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = mode === "block" ? "Blocking…" : "Suspending…";
+    try {
+        const res = await api(`/admin/users/${encodeURIComponent(user.id)}/status`, {
+            method: "PATCH",
+            json: { ...payload, userId: state.user.id }
+        });
+        if (res?.user) {
+            adminState.users = adminState.users.map((item) => (item.id === res.user.id ? res.user : item));
+        }
+        pendingUserMod = null;
+        closeDialog(userModDlg);
+        renderView({ keepScroll: true });
+        loadAdminStats();
+        toast(res.message || "User status updated");
+    } catch (ex) {
+        err.textContent = ex.message || "Failed to update status.";
+    } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+    }
+});
+
+async function toggleUserArtistRole(userId, btn) {
+    const u = adminState.users.find((item) => item.id === userId);
+    if (!u || !state.user?.isAdmin) return;
+    const nextArtist = !u.isArtist;
+    if (btn) btn.disabled = true;
+    try {
+        const res = await api(`/admin/users/${encodeURIComponent(userId)}/role`, {
+            method: "PATCH",
+            json: { isArtist: nextArtist, userId: state.user.id }
+        });
+        if (res?.user) {
+            adminState.users = adminState.users.map((item) => (item.id === res.user.id ? res.user : item));
+        }
+        renderView({ keepScroll: true });
+        loadAdminStats();
+        toast(res.message || "User role updated");
+    } catch (err) {
+        toast(err.message || "Failed to update role", { type: "error" });
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function activateAdminUser(userId, btn) {
+    if (!state.user?.isAdmin) return;
+    if (btn) btn.disabled = true;
+    try {
+        const res = await api(`/admin/users/${encodeURIComponent(userId)}/status`, {
+            method: "PATCH",
+            json: { status: "active", userId: state.user.id }
+        });
+        if (res?.user) {
+            adminState.users = adminState.users.map((item) => (item.id === res.user.id ? res.user : item));
+        }
+        renderView({ keepScroll: true });
+        loadAdminStats();
+        toast(res.message || "User account restored");
+    } catch (err) {
+        toast(err.message || "Failed to activate user", { type: "error" });
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function verifyAdminSong(songId, decision, reason = "", btn = null) {
+    if (!state.user?.isAdmin) return false;
+    const orig = btn ? btn.textContent : "";
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = decision === "approve" ? "Verifying…" : "Rejecting…";
+    }
+    try {
+        const res = await api(`/admin/songs/${encodeURIComponent(songId)}/verify`, {
+            method: "PATCH",
+            json: { action: decision, reason, userId: state.user.id }
+        });
+        if (res?.song) {
+            adminState.songs = adminState.songs.map((item) => (item.id === res.song.id ? res.song : item));
+            const mapped = mapSong(res.song);
+            if (decision === "approve") {
+                state.songs.set(mapped.id, mapped);
+                if (!state.catalog.includes(mapped.id)) state.catalog.unshift(mapped.id);
+            } else if (state.songs.has(mapped.id)) {
+                state.songs.set(mapped.id, mapped);
+            }
+        }
+        renderView({ keepScroll: true });
+        loadAdminStats();
+        toast(res.message || "Song moderation updated");
+        return true;
+    } catch (err) {
+        toast(err.message || "Failed to update song status", { type: "error" });
+        return false;
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = orig;
+        }
+    }
 }
 
 let currentView = null;
@@ -2122,7 +2440,11 @@ function openSongDialog({ file = null } = {}) {
     $("#songTitle").value = "";
     $("#songArtist").value = state.user.name || "";
     $("#songAlbum").value = "";
-    $("#visibilityField").hidden = !state.user.isAdmin;
+    const canPublish = !!(state.user.isAdmin || state.user.isArtist);
+    $("#visibilityField").hidden = !canPublish;
+    $("#publicVisibilityHint").textContent = state.user.isAdmin
+        ? "Published to the catalog"
+        : "Needs admin verification before going public";
     $('#songDialog input[name="visibility"][value="private"]').checked = true;
     $("#uploadProgress").hidden = true;
     $("#songError").textContent = "";
@@ -2211,8 +2533,9 @@ $("#songForm").addEventListener("submit", async (e) => {
         return (err.textContent = "Give the song a title.");
     }
 
-    const isPublic = state.user.isAdmin && $('#songDialog input[name="visibility"]:checked').value === "public";
-    const artist = $("#songArtist").value.trim() || (isPublic ? "Sohify Artist" : "Unknown Artist");
+    const canPublish = !!(state.user.isAdmin || state.user.isArtist);
+    const isPublic = canPublish && $('#songDialog input[name="visibility"]:checked').value === "public";
+    const artist = $("#songArtist").value.trim() || (isPublic ? (state.user.name || "Sohify Artist") : "Unknown Artist");
 
     const fd = new FormData();
     fd.append("userId", state.user.id);
@@ -2239,7 +2562,18 @@ $("#songForm").addEventListener("submit", async (e) => {
         state.catalog.unshift(song.id);
         adminState.loaded = false;
         closeDialog(songDlg);
-        toast(`"${song.title}" uploaded`, { action: { label: "Play", onClick: () => playList([song.id], song.id, song.isPrivate ? "uploads" : "home", song.isPrivate ? "My uploads" : "Home") } });
+        if (!song.isPrivate && song.verificationStatus === "pending") {
+            toast(`"${song.title}" uploaded — waiting for admin verification`, {
+                action: { label: "View uploads", onClick: () => navigate("#/uploads") }
+            });
+        } else {
+            toast(`"${song.title}" uploaded`, {
+                action: {
+                    label: "Play",
+                    onClick: () => playList([song.id], song.id, song.isPrivate ? "uploads" : "home", song.isPrivate ? "My uploads" : "Home")
+                }
+            });
+        }
         renderSidebar();
         renderView({ keepScroll: true });
     } catch (ex) {
@@ -2397,7 +2731,7 @@ function renderAddSongs() {
     const q = $("#addSongsSearch").value.trim().toLowerCase();
     const ids = state.catalog.filter((id) => {
         const s = state.songs.get(id);
-        const typeTag = s.isPrivate ? "private local" : "public server cloud";
+        const typeTag = s.isPrivate ? "private local" : s.verificationStatus === "pending" ? "pending review" : s.verificationStatus === "rejected" ? "rejected" : "public server cloud";
         return !q || `${s.title} ${s.artist} ${s.album} ${typeTag}`.toLowerCase().includes(q);
     });
     $("#addSongsList").innerHTML = ids.length
@@ -2405,9 +2739,10 @@ function renderAddSongs() {
               .map((id) => {
                   const s = state.songs.get(id);
                   const added = addSongsPl.songs.includes(id);
+                  const statusNote = s.isPrivate ? " · Private" : s.verificationStatus === "pending" ? " · Pending review" : s.verificationStatus === "rejected" ? " · Rejected" : "";
                   return `<li><button type="button" class="pick-item ${added ? "is-added" : ""}" data-song-id="${id}" aria-pressed="${added}">
                     <img class="thumb" src="${esc(coverOf(s))}" alt="" loading="lazy">
-                    <span class="pick-item-text"><strong>${esc(s.title)}</strong><span>${esc(s.artist)}${s.isPrivate ? " · Private" : ""}</span></span>
+                    <span class="pick-item-text"><strong>${esc(s.title)}</strong><span>${esc(s.artist)}${statusNote}</span></span>
                     <span class="pick-state"><i class="fa-solid ${added ? "fa-check" : "fa-plus"}"></i></span>
                 </button></li>`;
               })
@@ -2433,7 +2768,7 @@ $("#profileBtn").addEventListener("click", (e) => {
     const u = state.user;
     const items = [
         {
-            html: `<div class="menu-profile">${avatarHTML(u, "lg")}<div><strong>${esc(u.name)}</strong><span>${esc(u.email)}</span><span>${u.isAdmin ? "Admin" : "Listener"}</span></div></div>
+            html: `<div class="menu-profile">${avatarHTML(u, "lg")}<div><strong>${esc(u.name)}</strong><span>${esc(u.email)}</span><span>${u.isAdmin ? "Admin" : u.isArtist ? "Artist" : "Listener"}</span></div></div>
                    <div class="menu-stats"><span>${state.liked.size} liked</span><span>${myUploads().length} uploads</span><span>${state.playlists.length} playlists</span></div>`
         },
         "sep"
@@ -2655,8 +2990,10 @@ contentEl.addEventListener("click", (e) => {
     const adminJump = e.target.closest("[data-admin-jump]");
     if (adminJump) {
         const dest = adminJump.dataset.adminJump;
-        if (dest === "users") adminState.tab = "users";
-        else {
+        if (dest === "users" || dest.startsWith("users:")) {
+            adminState.tab = "users";
+            adminState.userFilter = dest.includes(":") ? dest.split(":")[1] : "all";
+        } else {
             adminState.tab = "songs";
             adminState.songFilter = dest;
         }
@@ -2667,13 +3004,39 @@ contentEl.addEventListener("click", (e) => {
         adminState.songFilter = adminFilter.dataset.adminFilter;
         return renderView({ keepScroll: true });
     }
+    const adminUserFilter = e.target.closest("[data-admin-user-filter]");
+    if (adminUserFilter) {
+        adminState.userFilter = adminUserFilter.dataset.adminUserFilter;
+        return renderView({ keepScroll: true });
+    }
     const adminPreview = e.target.closest("[data-admin-preview]");
     if (adminPreview) return previewAdminSong(adminPreview.dataset.adminPreview);
+    const adminVerify = e.target.closest("[data-admin-verify]");
+    if (adminVerify) return verifyAdminSong(adminVerify.dataset.adminVerify, "approve", "", adminVerify);
+    const adminReject = e.target.closest("[data-admin-reject]");
+    if (adminReject) {
+        const s = adminState.songs.find((item) => item.id === adminReject.dataset.adminReject);
+        return openRejectSongDialog(s);
+    }
     const adminDel = e.target.closest("[data-admin-delete]");
     if (adminDel) {
         const s = adminState.songs.find((item) => item.id === adminDel.dataset.adminDelete);
         return openDeleteSongDialog(s ? mapSong(s) : null);
     }
+    const adminRoleBtn = e.target.closest("[data-admin-role]");
+    if (adminRoleBtn) return toggleUserArtistRole(adminRoleBtn.dataset.adminRole, adminRoleBtn);
+    const adminSuspendBtn = e.target.closest("[data-admin-suspend]");
+    if (adminSuspendBtn) {
+        const u = adminState.users.find((item) => item.id === adminSuspendBtn.dataset.adminSuspend);
+        return openUserModerationDialog(u, "suspend");
+    }
+    const adminBlockBtn = e.target.closest("[data-admin-block]");
+    if (adminBlockBtn) {
+        const u = adminState.users.find((item) => item.id === adminBlockBtn.dataset.adminBlock);
+        return openUserModerationDialog(u, "block");
+    }
+    const adminActivateBtn = e.target.closest("[data-admin-activate]");
+    if (adminActivateBtn) return activateAdminUser(adminActivateBtn.dataset.adminActivate, adminActivateBtn);
 
     const act = e.target.closest("[data-act]");
     if (act) {
@@ -2836,6 +3199,7 @@ async function init() {
             name: sessionGet("sohify_username") || "Listener",
             email: sessionGet("sohify_user") || "",
             isAdmin: sessionGet("sohify_is_admin") === "true",
+            isArtist: sessionGet("sohify_is_artist") === "true",
             avatar: sessionGet("sohify_avatar") || ""
         };
     } else if (token) {

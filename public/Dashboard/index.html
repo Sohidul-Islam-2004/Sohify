@@ -243,7 +243,7 @@
                 <label class="radio-card"><input type="radio" name="visibility" value="private" checked>
                     <span><strong><i class="fa-solid fa-lock"></i> Only me</strong><small>Saved to My uploads</small></span></label>
                 <label class="radio-card"><input type="radio" name="visibility" value="public">
-                    <span><strong><i class="fa-solid fa-globe"></i> Everyone</strong><small>Published to the catalog</small></span></label>
+                    <span><strong><i class="fa-solid fa-globe"></i> Everyone</strong><small id="publicVisibilityHint">Published to the catalog</small></span></label>
             </fieldset>
 
             <div class="progress" id="uploadProgress" hidden><span></span></div>
@@ -420,6 +420,66 @@
         <footer class="modal-foot">
             <button type="button" class="btn btn-ghost" data-close>Cancel</button>
             <button type="button" class="btn btn-danger" id="delSongConfirmBtn">Delete permanently</button>
+        </footer>
+    </form>
+</dialog>
+
+<!-- Reject song verification (Admin) -->
+<dialog class="modal modal-sm" id="rejectSongDialog">
+    <form method="dialog" class="modal-card" id="rejectSongForm" novalidate>
+        <header class="modal-head">
+            <h3>Reject song submission</h3>
+            <button type="button" class="icon-btn" data-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+        </header>
+        <div class="modal-body">
+            <div class="delete-preview">
+                <img id="rejectSongCover" alt="">
+                <div>
+                    <strong id="rejectSongTitle">Song Title</strong>
+                    <span id="rejectSongArtist">Artist</span>
+                    <span class="tag tag-pending">Pending review</span>
+                </div>
+            </div>
+            <label class="field">
+                <span>Reason (optional, visible to the artist)</span>
+                <textarea id="rejectReasonInput" rows="2" maxlength="300" placeholder="e.g. Audio quality too low or copyright issue"></textarea>
+            </label>
+        </div>
+        <footer class="modal-foot">
+            <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+            <button type="submit" class="btn btn-danger" id="rejectSongConfirmBtn">Reject submission</button>
+        </footer>
+    </form>
+</dialog>
+
+<!-- Suspend / Block user (Admin) -->
+<dialog class="modal modal-sm" id="userModerationDialog">
+    <form method="dialog" class="modal-card" id="userModerationForm" novalidate>
+        <header class="modal-head">
+            <h3 id="modUserTitle">Suspend user</h3>
+            <button type="button" class="icon-btn" data-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+        </header>
+        <div class="modal-body">
+            <p class="confirm-text" id="modUserSubtitle">This user will be signed out and prevented from signing in.</p>
+            <label class="field" id="modDurationGroup">
+                <span>Suspension duration</span>
+                <select id="modDurationSelect">
+                    <option value="24">24 hours</option>
+                    <option value="72">3 days</option>
+                    <option value="168" selected>7 days</option>
+                    <option value="720">30 days</option>
+                    <option value="">Until unsuspended by admin</option>
+                </select>
+            </label>
+            <label class="field">
+                <span>Reason (optional)</span>
+                <textarea id="modReasonInput" rows="2" maxlength="300" placeholder="Optional note shown when the user tries to sign in"></textarea>
+            </label>
+            <p class="form-error" id="modUserError" role="alert"></p>
+        </div>
+        <footer class="modal-foot">
+            <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+            <button type="submit" class="btn btn-danger" id="modConfirmBtn">Confirm</button>
         </footer>
     </form>
 </dialog>

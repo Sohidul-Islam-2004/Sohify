@@ -12,6 +12,11 @@ const userSchema = new mongoose.Schema(
         email: { type: String, required: true, unique: true, lowercase: true, trim: true },
         password: { type: String, required: true, minlength: 8 }, // bcrypt hash
         isAdmin: { type: Boolean, default: false },
+        isArtist: { type: Boolean, default: false },
+        accountStatus: { type: String, enum: ["active", "suspended", "blocked"], default: "active" },
+        statusReason: { type: String, default: "", trim: true },
+        suspendedUntil: { type: Date, default: null },
+        statusUpdatedAt: { type: Date, default: null },
         isEmailVerified: { type: Boolean, default: true },
         termsAccepted: { type: Boolean, default: false },
         termsAcceptedAt: { type: Date },
@@ -45,7 +50,11 @@ const songSchema = new mongoose.Schema(
         audioUrl: { type: String, required: true },               // Supabase URL
         coverUrl: { type: String, default: "" },                  // Supabase URL
         uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
-        isPrivate: { type: Boolean, default: false }
+        isPrivate: { type: Boolean, default: false },
+        verificationStatus: { type: String, enum: ["approved", "pending", "rejected"], default: "approved" },
+        rejectionReason: { type: String, default: "", trim: true },
+        reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        reviewedAt: { type: Date, default: null }
     },
     { timestamps: true }
 );

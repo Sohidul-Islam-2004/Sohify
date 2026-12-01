@@ -597,6 +597,8 @@ body:not(.is-playing) .row.is-current:hover .c-num .fa-play { display: inline; }
   font-size: 10.5px;
   font-weight: 600;
 }
+.tag.tag-pending { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+.tag.tag-rejected { background: rgba(244, 63, 94, 0.16); color: #fda4af; }
 
 .c-album { color: var(--text-2); font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .c-dur { color: var(--text-2); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -891,7 +893,7 @@ body.np-open .toasts { bottom: auto; top: 16px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
 .field em { color: var(--accent-text); font-style: normal; }
-.field input, .field textarea, .inline-create input {
+.field input, .field textarea, .field select, .inline-create input {
   width: 100%;
   padding: 10px 12px;
   border-radius: 8px;
@@ -903,7 +905,7 @@ body.np-open .toasts { bottom: auto; top: 16px; }
   resize: vertical;
   transition: border-color var(--ease);
 }
-.field input:focus, .field textarea:focus, .inline-create input:focus { border-color: var(--accent); }
+.field input:focus, .field textarea:focus, .field select:focus, .inline-create input:focus { border-color: var(--accent); }
 .field-error, .form-error { font-size: 12.5px; color: #fb7185; min-height: 0; }
 .form-error:empty, .field-error:empty { display: none; }
 .form-hint { font-size: 12.5px; color: var(--text-3); }
@@ -1272,8 +1274,8 @@ body.np-open .toasts { bottom: auto; top: 16px; }
   background: var(--surface);
   overflow: hidden;
 }
-.admin-songs-cols { --acols: 48px minmax(0, 2fr) minmax(0, 1.2fr) 64px 96px minmax(0, 1.3fr) 110px; }
-.admin-users-cols { --acols: 44px minmax(0, 1.2fr) minmax(0, 1.6fr) 100px 96px 110px; }
+.admin-songs-cols { --acols: 48px minmax(0, 1.7fr) minmax(0, 1fr) 58px 136px minmax(0, 1.15fr) minmax(176px, auto); }
+.admin-users-cols { --acols: 44px minmax(0, 1.05fr) minmax(0, 1.35fr) 92px 124px 92px minmax(236px, auto); }
 .admin-thead, .admin-row {
   display: grid;
   grid-template-columns: var(--acols);
@@ -1310,6 +1312,7 @@ body.np-open .toasts { bottom: auto; top: 16px; }
 .admin-cell-main { min-width: 0; }
 .admin-cell-main strong { display: block; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .admin-cell-main span { display: block; font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.admin-subnote { font-size: 11px; color: var(--text-3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .admin-song-title-btn { font-weight: 600; text-align: left; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
 .admin-song-title-btn:hover { color: var(--accent-text); text-decoration: underline; }
 .admin-ellipsis { font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1325,9 +1328,37 @@ body.np-open .toasts { bottom: auto; top: 16px; }
 }
 .admin-badge.public { background: rgba(52, 211, 153, 0.12); color: var(--success); }
 .admin-badge.private { background: rgba(255, 255, 255, 0.08); color: var(--text-2); }
+.admin-badge.pending { background: rgba(245, 158, 11, 0.14); color: #fcd34d; }
+.admin-badge.rejected { background: rgba(244, 63, 94, 0.14); color: #fda4af; }
 .admin-badge.admin { background: var(--accent-soft); color: var(--accent-text); }
+.admin-badge.artist { background: rgba(45, 212, 191, 0.14); color: #5eead4; }
 .admin-badge.listener { background: rgba(255, 255, 255, 0.07); color: var(--text-2); }
+.admin-badge.suspended { background: rgba(245, 158, 11, 0.14); color: #fcd34d; }
+.admin-badge.blocked { background: rgba(244, 63, 94, 0.14); color: #fda4af; }
 .admin-badge.protected { background: rgba(255, 255, 255, 0.06); color: var(--text-3); }
+.admin-tab-count.is-alert { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+.admin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.admin-act-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  transition: background var(--ease), color var(--ease), border-color var(--ease);
+}
+.admin-act-btn:hover { background: var(--surface-hover); border-color: rgba(255, 255, 255, 0.22); }
+.admin-act-btn.approve { color: #6ee7b7; background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.3); }
+.admin-act-btn.approve:hover { background: #10b981; color: #fff; border-color: #10b981; }
+.admin-act-btn.warn { color: #fcd34d; background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.3); }
+.admin-act-btn.warn:hover { background: #d97706; color: #fff; border-color: #d97706; }
+.admin-act-btn.danger { color: #fda4af; background: rgba(244, 63, 94, 0.12); border-color: rgba(244, 63, 94, 0.3); }
+.admin-act-btn.danger:hover { background: var(--danger); color: #fff; border-color: var(--danger); }
+.admin-act-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .admin-del-btn {
   display: inline-flex;
   align-items: center;
@@ -1377,13 +1408,12 @@ body.np-open .toasts { bottom: auto; top: 16px; }
   .profile-btn { padding: 3px; }
   .content { padding: 4px 16px 32px; }
   .admin-stats { grid-template-columns: 1fr; }
-  .admin-songs-cols { --acols: 44px minmax(0, 1fr) 86px 96px; }
+  .admin-songs-cols { --acols: 44px minmax(0, 1fr) 104px minmax(110px, auto); }
   .admin-songs-cols .col-album,
   .admin-songs-cols .col-dur,
   .admin-songs-cols .col-uploader { display: none; }
-  .admin-users-cols { --acols: 40px minmax(0, 1fr) 90px; }
+  .admin-users-cols { --acols: 40px minmax(0, 1fr) 92px 110px minmax(140px, auto); }
   .admin-users-cols .col-email,
-  .admin-users-cols .col-status,
   .admin-users-cols .col-joined { display: none; }
 
   .player {
@@ -1423,6 +1453,11 @@ body.np-open .toasts { bottom: auto; top: 16px; }
   .song-form-grid { grid-template-columns: 1fr; }
   .cover-pick { width: 110px; height: 110px; }
   .visibility { grid-template-columns: 1fr; }
+  .admin-thead { display: none; }
+  .admin-songs-cols { --acols: 44px minmax(0, 1fr) auto; }
+  .admin-songs-cols > :last-child { grid-column: 1 / -1; }
+  .admin-users-cols { --acols: 38px minmax(0, 1fr) auto auto; }
+  .admin-users-cols > :last-child { grid-column: 1 / -1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
